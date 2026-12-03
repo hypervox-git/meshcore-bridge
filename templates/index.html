@@ -33,6 +33,7 @@
 
 <nav id="main-nav">
   <div class="nav-tab active" data-page="dashboard" onclick="showPage('dashboard')">Dashboard</div>
+  <div class="nav-tab" data-page="messages" onclick="showPage('messages')">Messages <span class="pip" id="pip-messages"></span></div>
   <div class="nav-tab" data-page="map" onclick="showPage('map')">Map</div>
   <div class="nav-tab" data-page="antenna" onclick="showPage('antenna')">Antenna</div>
   <div class="nav-tab" data-page="neighbors" onclick="showPage('neighbors')">Neighbours</div>
@@ -51,6 +52,7 @@
     <div class="stat info"><div class="stat-label">RSSI</div><div class="stat-value" id="stat-rssi">-</div></div>
     <div class="stat dim"><div class="stat-label">SNR</div><div class="stat-value" id="stat-snr">-</div></div>
     <div class="stat warn stat-link" onclick="showPage('antenna')" title="Antenna bearing - tap for controls"><div class="stat-label">Antenna</div><div class="stat-value" id="stat-ant">-</div></div>
+    <div class="stat info stat-link" onclick="showPage('messages')" title="Messages - tap to read and send"><div class="stat-label">Messages</div><div class="stat-value" id="stat-msgs">0</div></div>
   </div>
   <div class="radar-wrap">
     <div class="radar-label" id="radar-label">Node map - waiting for data...</div>
@@ -60,6 +62,42 @@
   </div>
   <div class="scroll-area">
     <div class="nodes-grid" id="nodes-grid"><div class="empty-state">Waiting for nodes...</div></div>
+  </div>
+</div>
+
+<!-- Messages: channel traffic and direct messages to contacts -->
+<div class="page" id="page-messages">
+  <div class="msg-layout">
+    <aside class="conv-list">
+      <div class="conv-head">
+        <span>Conversations</span>
+        <span class="badge" id="conv-count">0</span>
+      </div>
+      <div class="conv-new">
+        <select id="dm-pick" class="config-select" onchange="openDmFromPicker()" title="Start a direct message to a contact">
+          <option value="">Start a direct message...</option>
+        </select>
+        <button class="btn btn-sm" onclick="loadContacts()" title="Re-read the node's contact list">Refresh</button>
+      </div>
+      <div class="conv-items" id="conv-items"><div class="empty-state">Waiting for the node...</div></div>
+    </aside>
+
+    <div class="chat-wrap">
+      <div class="chat-header">
+        <span id="thread-title">No conversation selected</span>
+        <span class="badge" id="thread-kind"></span>
+      </div>
+      <div class="chat-messages" id="thread-messages">
+        <div class="empty-state">Pick a conversation on the left, or start a direct message to a contact.</div>
+      </div>
+      <div class="compose">
+        <input class="compose-input" type="text" id="thread-input" placeholder="Select a conversation first" maxlength="220" disabled
+               onkeydown="if(event.key==='Enter')sendThread()" />
+        <button class="btn btn-send" id="thread-send" onclick="sendThread()" disabled>Send</button>
+        <span class="send-status" id="thread-status"></span>
+      </div>
+      <div class="config-hint" id="thread-note" style="padding:0 1rem .6rem"></div>
+    </div>
   </div>
 </div>
 
@@ -152,7 +190,7 @@
 
     <details class="fold" id="fold-aim"><summary>Antenna &amp; aim <span class="fold-hint">type, gain, beamwidth, map overlay</span></summary>
     <div class="config-section" id="ant-card">
-      <div class="config-title">Antenna (our repeater)</div>
+      <div class="config-title">Antenna (our node)</div>
       <div class="config-hint" id="ant-src"></div>
       <div class="config-row"><span class="config-label">Directional<div class="config-hint">Untick for an omni antenna</div></span><input id="ant-dir" type="checkbox" checked onchange="antGhost()"></div>
       <div class="config-row"><span class="config-label">Common 868 MHz antennas<div class="config-hint">Fills the fields below with typical values and shows a ghost of its pattern on the Map tab, at the aim bearing. Nothing changes until you press Save.</div></span>
@@ -302,8 +340,10 @@
   </div></div>
 </div>
 
+<!-- System sub-navigation: one bar, shown only while a System page is open -->
+<div class="subnav" id="system-subnav" style="display:none"><a data-page="log" onclick="showPage('log')">Packet log</a><a data-page="mqtt" onclick="showPage('mqtt')">MQTT monitor</a><a data-page="apidocs" onclick="showPage('apidocs')">API</a></div>
+
 <!-- Log -->
-  <div class="subnav"><a data-page="log" onclick="showPage('log')">Packet log</a><a data-page="mqtt" onclick="showPage('mqtt')">MQTT monitor</a><a data-page="apidocs" onclick="showPage('apidocs')">API</a></div>
 <div class="page" id="page-log">
   <div class="log-toolbar">
     <button class="btn btn-sm" id="scroll-lock-btn" onclick="toggleScrollLock()">Pause</button>
@@ -318,7 +358,6 @@
 </div>
 
 <!-- MQTT monitor -->
-  <div class="subnav"><a data-page="log" onclick="showPage('log')">Packet log</a><a data-page="mqtt" onclick="showPage('mqtt')">MQTT monitor</a><a data-page="apidocs" onclick="showPage('apidocs')">API</a></div>
 <div class="page" id="page-mqtt">
   <div class="log-toolbar" style="flex-wrap:wrap">
     <input id="mq-filter" list="mq-suggest" type="text" class="config-num" maxlength="200" style="width:260px" placeholder="meshcore/#">
@@ -334,7 +373,6 @@
 </div>
 
 <!-- API docs -->
-  <div class="subnav"><a data-page="log" onclick="showPage('log')">Packet log</a><a data-page="mqtt" onclick="showPage('mqtt')">MQTT monitor</a><a data-page="apidocs" onclick="showPage('apidocs')">API</a></div>
 <div class="page" id="page-apidocs">
   <div class="scroll-area">
     <div class="api-docs" id="api-docs-content"></div>

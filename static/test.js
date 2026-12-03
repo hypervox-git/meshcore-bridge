@@ -515,7 +515,7 @@ function simPopup(it, loc){
   return '<b>' + escHtml(it.name || it.key.slice(0, 8)) + '</b> (' + (it.source === 'discovered' ? 'heard by us' : 'public directory') + ')<br>' + escHtml(it.key.slice(0, 8))
     + '<br>Distance ' + it.distance_km + ' km @ ' + it.freq_mhz + ' MHz'
     + '<br>Free-space loss ' + it.fspl_db + ' dB'
-    + '<br><b>Boresight to point at this repeater: ' + it.bearing_deg + '&deg; true</b> (from ' + escHtml(loc.name || 'our repeater') + ')'
+    + '<br><b>Boresight to point at this repeater: ' + it.bearing_deg + '&deg; true</b> (from ' + escHtml(loc.name || 'our node') + ')'
     + (dir ? '<br>' + it.off_boresight_deg + '&deg; off the current ' + escHtml(String(loc.antenna.type)) + ' boresight ' + loc.antenna.azimuth_deg + '&deg;; gain ' + it.gain_local_dbi + ' &rarr; ' + loc.antenna.gain_dbi + ' dBi if aimed' : '<br>Omni antenna - no steering needed')
     + (dir && idx >= 0 ? '<br><button class="btn btn-send" onclick="steerIdx(' + idx + ')">' + steerLabel(it.bearing_deg) + '</button> <span class="send-status" id="steer-msg"></span>' : '')
     + '<br>Antenna gain: ' + it.gain_local_dbi + ' dBi here' + (loc.antenna && loc.antenna.directional ? ' (peak ' + loc.antenna.gain_dbi + ', F/B ' + loc.antenna.front_back_db + ' dB)' : '') + ' + ' + it.gain_remote_dbi + ' dBi there (' + escHtml(it.gain_src) + ')'

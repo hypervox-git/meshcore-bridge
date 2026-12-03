@@ -53,9 +53,9 @@ REP_RESTORE_FILE         = "meshcore_repeater_restore.json"   # crash-safety mar
 REP_TEST_DISCOVER         = True   # send `discover.neighbors` when a test starts (if the firmware has it)
 
 # --- Public repeater directory + simulated links (map) ---------------------------------
-LOCAL_NAME               = None   # our repeater's public name (e.g. "Ironhorse"); None = ask the repeater (`get name`)
+LOCAL_NAME               = None   # our node's public name (e.g. "Ironhorse"); None = ask the node for it
 LOCAL_ANTENNA_GAIN_DBI   = None   # omni antenna gain; None = from directory/name, else 0
-# Directional antenna on OUR repeater - OPTIONAL default; normally enter it on the web UI
+# Directional antenna on OUR node - OPTIONAL default; normally enter it on the web UI
 # (Test tab -> Antenna), which is saved in meshcore_antenna.json and overrides this field by field.
 # Cardioid-family pattern: peak gain on the boresight, `front_back_db` lower directly behind.
 LOCAL_ANTENNA = None             # e.g. {"type": "Moxon", "gain_dbi": 5.5, "azimuth_deg": 110, "front_back_db": 25}

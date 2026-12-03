@@ -3,8 +3,6 @@ let totalPackets = 0;
 const nodes = {};
 let channelMap = {};
 let activePage = 'dashboard';
-const unread = {};
-const chatMessages = {};
 let localNodeId = null;
 let notificationsEnabled = false;
 let logPaused = false;
@@ -71,14 +69,20 @@ socket.on('packet',(data)=>{
   if(data.rxSnr)  document.getElementById('stat-snr').textContent=parseFloat(data.rxSnr).toFixed(1);
   updateNodes(data);appendLog(data);allLogEntries.push(data);
   if(data.decoded&&data.decoded.portnum==='TEXT_MESSAGE_APP'&&data.decoded.text){
-    const chIdx=data.channel!==undefined?parseInt(data.channel):0;
     const from=data.fromId||String(data.from||'?');const text=data.decoded.text;
-    const entry={ts:data.rxTime?parseInt(data.rxTime)*1000:Date.now(),from,text,channel:chIdx,sent:false};
-    addChatMessage(chIdx,entry);
-    if(activePage!=='ch-'+chIdx){markUnread(chIdx);const chName=channelMap[chIdx]?channelMap[chIdx].name||('ch'+chIdx):'ch'+chIdx;const nodeName=(nodes[from]&&(aliases[from]||nodes[from].name))||from;pushNotif(nodeName+' ['+chName+']',text);}
+    const ts=data.rxTime?parseInt(data.rxTime)*1000:Date.now();
+    const isDm=!!(data.dm||data.peer);
+    const entry=isDm
+      ?{ts,from,text,dm:true,peer:data.peer||from,peer_name:data.peerName||null,sent:false}
+      :{ts,from,text,channel:data.channel!==undefined?parseInt(data.channel):0,sent:false};
+    const t=addChatMessage(entry);
+    if(!(activePage==='messages'&&activeThread===t.key)){
+      const nodeName=(nodes[from]&&(aliases[from]||nodes[from].name))||from;
+      pushNotif(nodeName+(isDm?' [direct]':' ['+t.label+']'),text);
+    }
   }
 });
-socket.on('channels',(data)=>{channelMap={};data.forEach(ch=>{channelMap[ch.index]=ch;});buildChannelPages(data);});
+socket.on('channels',(data)=>applyChannels(data));
 socket.on('local_node',(data)=>{localNodeId=data.id;});
 socket.on('aliases',(data)=>{Object.assign(aliases,data);renderNodes();});
 socket.on('node_link',(d)=>{
@@ -111,9 +115,14 @@ function showPage(name){
   if(tab==='system'){try{localStorage.setItem('sysPage',name);}catch(e){}}
   document.querySelectorAll('.nav-tab').forEach(t=>t.classList.toggle('active',t.dataset.page===tab));
   document.querySelectorAll('.subnav a').forEach(t=>t.classList.toggle('active',t.dataset.page===name));
+  const sub=document.getElementById('system-subnav');
+  if(sub) sub.style.display=SYSTEM_PAGES.includes(name)?'flex':'none';
   document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
   const page=document.getElementById('page-'+name);if(page) page.classList.add('active');
-  const m=name.match(/^ch-(\d+)$/);if(m){clearUnread(parseInt(m[1]));scrollChat(parseInt(m[1]));}
+  if(name==='messages'){
+    if(!activeThread){const first=convSorted()[0];if(first)openThread(first.key);}
+    else{const t=threads[activeThread];if(t)t.unread=0;renderThread();updateMsgBadges();renderConvList();}
+  }
   if(name!=='map'&&mapTimer){clearInterval(mapTimer);mapTimer=null;}
   if(name!=='log'&&mqttTimer){clearInterval(mqttTimer);mqttTimer=null;}
   if(name==='log'&&mqttView){loadMqttInfo();if(mqttTimer)clearInterval(mqttTimer);mqttTimer=setInterval(loadMqttInfo,5000);}
@@ -269,59 +278,156 @@ function showMap(){
   },120);
 }
 
-// ---- Channel pages ----
-function buildChannelPages(channels){
-  document.querySelectorAll('.nav-tab[data-page^="ch-"]').forEach(t=>t.remove());
-  document.querySelectorAll('.page[id^="page-ch-"]').forEach(p=>p.remove());
-  const nav=document.getElementById('main-nav');
-  channels.forEach(ch=>{
-    const pid='ch-'+ch.index;const label='['+ch.index+'] '+(ch.name||'unnamed');
-    const tab=document.createElement('div');tab.className='nav-tab';tab.dataset.page=pid;tab.onclick=()=>showPage(pid);
-    tab.innerHTML=label+'<span class="pip" id="pip-'+ch.index+'"></span>';nav.insertBefore(tab,nav.querySelector('[data-page="log"]'));
-    const page=document.createElement('div');page.className='page';page.id='page-'+pid;
-    page.innerHTML='<div class="chat-wrap">'
-      +'<div class="chat-header"><span>'+label+'</span><span class="badge">'+(ch.role||'SECONDARY')+'</span></div>'
-      +'<div class="chat-messages" id="chat-'+ch.index+'"><div class="empty-state">No messages yet</div></div>'
-      +'<div class="compose"><input class="compose-input" type="text" id="input-'+ch.index+'" placeholder="Message on '+label+'..." maxlength="220" onkeydown="if(event.key===\'Enter\')sendMessage('+ch.index+')" />'
-      +'<button class="btn btn-send" onclick="sendMessage('+ch.index+')">Send</button>'
-      +'<span class="send-status" id="status-'+ch.index+'"></span></div></div>';
-    document.body.appendChild(page);if(!chatMessages[ch.index]) chatMessages[ch.index]=[];
+// ---- Messages: channel traffic and direct messages in one page ----
+// A thread is either a channel ('ch:0') or a contact DM ('dm:!a1b2c3d4').
+// Channel messages are broadcast; a DM is addressed to one contact, so they are
+// deliberately kept apart rather than folded into channel 0 as they used to be.
+const threads={};
+let activeThread=null;
+let contacts=[];
+let historyLoaded=false;
+
+function threadKey(kind,id){return kind+':'+id;}
+
+function ensureThread(kind,id,label,role){
+  const key=threadKey(kind,id);
+  if(!threads[key]){
+    threads[key]={key,kind,label:label||String(id),role:role||null,
+      channel:kind==='ch'?parseInt(id):null,peer:kind==='dm'?id:null,
+      peerName:kind==='dm'?(label||null):null,messages:[],unread:0,lastTs:0};
+  }else{
+    if(label){threads[key].label=label;if(kind==='dm')threads[key].peerName=label;}
+    if(role)threads[key].role=role;
+  }
+  return threads[key];
+}
+
+function threadFor(entry){
+  if(entry.dm||entry.peer){
+    const peer=entry.peer||entry.from;
+    return ensureThread('dm',peer,entry.peer_name||entry.peerName||peer);
+  }
+  const idx=entry.channel!=null?parseInt(entry.channel):0;
+  const ch=channelMap[idx];
+  return ensureThread('ch',idx,'['+idx+'] '+((ch&&ch.name)||'public'),ch&&ch.role);
+}
+
+function convSorted(){
+  return Object.values(threads).sort((a,b)=>{
+    if(a.kind!==b.kind) return a.kind==='ch'?-1:1;   // channels pinned above DMs
+    return (b.lastTs||0)-(a.lastTs||0);
   });
-  loadHistory();
 }
 
-function addChatMessage(chIdx,entry,noScroll){
-  if(!chatMessages[chIdx]) chatMessages[chIdx]=[];chatMessages[chIdx].push(entry);
-  const container=document.getElementById('chat-'+chIdx);if(!container) return;
-  container.querySelectorAll('.empty-state').forEach(e=>e.remove());
-  const isSent=entry.sent||(localNodeId&&entry.from===localNodeId);
-  const t=new Date(entry.ts).toLocaleTimeString('en-GB',{hour12:false,hour:'2-digit',minute:'2-digit'});
-  const div=document.createElement('div');div.className='msg '+(isSent?'sent':'recv');
-  div.innerHTML='<div class="msg-bubble">'+escHtml(entry.text)+'</div>'
-    +'<div class="msg-meta">'+(isSent?'<span class="msg-sent-label">you</span>':'<span class="msg-from">'+entry.from+'</span>')+'<span>'+t+'</span></div>';
-  container.appendChild(div);if(!noScroll) scrollChat(chIdx);
+function renderConvList(){
+  const box=document.getElementById('conv-items');if(!box) return;
+  const list=convSorted();
+  const cnt=document.getElementById('conv-count');if(cnt)cnt.textContent=list.length;
+  if(!list.length){box.innerHTML='<div class="empty-state">No conversations yet</div>';return;}
+  box.innerHTML=list.map(t=>{
+    const last=t.messages[t.messages.length-1];
+    const raw=last?((last.sent?'you: ':'')+last.text).slice(0,60):'';
+    const preview=last?escHtml(raw):'no messages yet';
+    const when=t.lastTs?ageLabel(t.lastTs):'';
+    return '<div class="conv-item'+(activeThread===t.key?' active':'')+'" onclick="openThread(\''+t.key+'\')">'
+      +'<div class="conv-row"><span class="conv-name">'+escHtml(t.label)+'</span>'
+      +(t.unread?'<span class="badge conv-unread">'+t.unread+'</span>':'')+'</div>'
+      +'<div class="conv-preview">'+preview+'</div>'
+      +'<div class="conv-when">'+(t.kind==='dm'?'direct':'channel')+(when?' &middot; '+when:'')+'</div>'
+      +'</div>';
+  }).join('');
 }
 
-function scrollChat(idx){const c=document.getElementById('chat-'+idx);if(c)setTimeout(()=>{c.scrollTop=c.scrollHeight;},50);}
-function markUnread(idx){if(!unread[idx])unread[idx]=0;unread[idx]++;const pip=document.getElementById('pip-'+idx);if(pip)pip.classList.add('show');const tab=document.querySelector('[data-page="ch-'+idx+'"]');if(tab)tab.style.color='var(--warn)';}
-function clearUnread(idx){unread[idx]=0;const pip=document.getElementById('pip-'+idx);if(pip)pip.classList.remove('show');const tab=document.querySelector('[data-page="ch-'+idx+'"]');if(tab)tab.style.color='';}
+function openThread(key){
+  const t=threads[key];if(!t) return;
+  activeThread=key;t.unread=0;
+  document.getElementById('thread-title').textContent=t.label;
+  document.getElementById('thread-kind').textContent=t.kind==='dm'?(t.role||'direct'):(t.role||'channel');
+  const input=document.getElementById('thread-input');const btn=document.getElementById('thread-send');
+  input.disabled=false;btn.disabled=false;
+  input.placeholder=t.kind==='dm'?('Direct message to '+t.label+'...'):('Message on '+t.label+'...');
+  document.getElementById('thread-note').innerHTML=t.kind==='dm'
+    ?'Direct message &mdash; addressed to this contact only.'
+    :'Channel message &mdash; anyone on this channel can read it.';
+  renderThread();updateMsgBadges();renderConvList();
+  setTimeout(()=>{try{input.focus();}catch(e){}},50);
+}
 
-function sendMessage(chIdx){
-  const input=document.getElementById('input-'+chIdx);const text=input.value.trim();
-  if(!text){setStatus('status-'+chIdx,'Empty','err');return;}
-  setStatus('status-'+chIdx,'...','');
-  fetch('/api/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,channel:chIdx})})
+function renderThread(){
+  const box=document.getElementById('thread-messages');if(!box) return;
+  const t=threads[activeThread];
+  if(!t||!t.messages.length){box.innerHTML='<div class="empty-state">No messages yet</div>';return;}
+  box.innerHTML=t.messages.map(m=>{
+    const isSent=m.sent||(localNodeId&&m.from===localNodeId);
+    const time=new Date(m.ts).toLocaleTimeString('en-GB',{hour12:false,hour:'2-digit',minute:'2-digit'});
+    return '<div class="msg '+(isSent?'sent':'recv')+'">'
+      +'<div class="msg-bubble">'+escHtml(m.text)+'</div>'
+      +'<div class="msg-meta">'+(isSent?'<span class="msg-sent-label">you</span>':'<span class="msg-from">'+escHtml(String(m.from||'?'))+'</span>')
+      +'<span>'+time+'</span></div></div>';
+  }).join('');
+  setTimeout(()=>{box.scrollTop=box.scrollHeight;},30);
+}
+
+// entry: {ts, from, text, sent} plus either {channel} or {dm:true, peer, peer_name}
+function addChatMessage(entry,quiet){
+  const t=threadFor(entry);
+  t.messages.push(entry);t.lastTs=entry.ts||Date.now();
+  const viewing=(activePage==='messages'&&activeThread===t.key);
+  if(viewing) renderThread();
+  else if(!quiet&&!entry.sent) t.unread++;
+  if(!quiet){updateMsgBadges();renderConvList();}
+  return t;
+}
+
+function updateMsgBadges(){
+  let total=0,unread=0;
+  Object.values(threads).forEach(t=>{total+=t.messages.length;unread+=t.unread;});
+  const s=document.getElementById('stat-msgs');if(s)s.textContent=total;
+  const pip=document.getElementById('pip-messages');if(pip)pip.classList.toggle('show',unread>0);
+  const tab=document.querySelector('[data-page="messages"]');if(tab)tab.style.color=unread?'var(--warn)':'';
+}
+
+function sendThread(){
+  const t=threads[activeThread];if(!t) return;
+  const input=document.getElementById('thread-input');const text=input.value.trim();
+  if(!text){setStatus('thread-status','Empty','err');return;}
+  setStatus('thread-status','...','');
+  // DM is addressed by contact name (the node resolves it); peer is the thread key
+  const body=t.kind==='dm'
+    ?{text,to:t.peerName||t.peer,peer:t.peer,peer_name:t.peerName||t.peer}
+    :{text,channel:t.channel};
+  fetch('/api/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
     .then(r=>r.json()).then(d=>{
-      if(d.ok){input.value='';setStatus('status-'+chIdx,'Sent','ok');addChatMessage(chIdx,{ts:Date.now(),from:'[me]',text,channel:chIdx,sent:true});}
-      else setStatus('status-'+chIdx,'Err','err');
-    }).catch(()=>setStatus('status-'+chIdx,'Err','err'));
+      if(d.ok){
+        input.value='';setStatus('thread-status','Sent','ok');
+        addChatMessage(Object.assign({ts:Date.now(),from:'[me]',text,sent:true},
+          t.kind==='dm'?{dm:true,peer:t.peer,peer_name:t.peerName}:{channel:t.channel}));
+      }else setStatus('thread-status',d.error||'Err','err');
+    }).catch(()=>setStatus('thread-status','Err','err'));
+}
+
+function loadContacts(){
+  fetch('/api/contacts').then(r=>r.json()).then(d=>{
+    contacts=(d&&d.contacts)||[];
+    const sel=document.getElementById('dm-pick');if(!sel) return;
+    sel.innerHTML='<option value="">Start a direct message...</option>'
+      +contacts.map(c=>'<option value="'+escHtml(c.id)+'">'+escHtml(c.name)
+        +(c.role?' ('+escHtml(c.role)+')':'')+'</option>').join('');
+  }).catch(()=>{});
+}
+
+function openDmFromPicker(){
+  const sel=document.getElementById('dm-pick');const id=sel.value;if(!id) return;
+  const c=contacts.find(x=>x.id===id);
+  const t=ensureThread('dm',id,(c&&c.name)||id,c&&c.role);
+  sel.value='';renderConvList();openThread(t.key);
 }
 
 function loadHistory(){
   fetch('/api/messages').then(r=>r.json()).then(msgs=>{
-    msgs.forEach(entry=>{const idx=entry.channel||0;if(document.getElementById('chat-'+idx)) addChatMessage(idx,entry,true);});
-    Object.keys(chatMessages).forEach(idx=>scrollChat(parseInt(idx)));
-  });
+    (msgs||[]).forEach(entry=>addChatMessage(entry,true));
+    updateMsgBadges();renderConvList();
+  }).catch(()=>{});
 }
 
 function saveAlias(nodeId,val){
@@ -690,7 +796,16 @@ function loadNodes(){
 }
 
 loadNodes();
-function loadChannels(){fetch('/api/channels').then(r=>r.json()).then(data=>{channelMap={};data.forEach(ch=>{channelMap[ch.index]=ch;});buildChannelPages(data);}).catch(()=>{});}
+function applyChannels(data){
+  channelMap={};
+  (data||[]).forEach(ch=>{
+    channelMap[ch.index]=ch;
+    ensureThread('ch',ch.index,'['+ch.index+'] '+(ch.name||'unnamed'),ch.role);
+  });
+  renderConvList();loadContacts();
+  if(!historyLoaded){historyLoaded=true;loadHistory();}   // once, or a reconnect duplicates it
+}
+function loadChannels(){fetch('/api/channels').then(r=>r.json()).then(applyChannels).catch(()=>{});}
 loadChannels();
 
 // ---- Node map: mouse-wheel zoom (at the cursor), drag to pan, double-click to reset ----------------

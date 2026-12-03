@@ -78,6 +78,15 @@ def api_messages():
     return jsonify(message_log)
 
 
+@app.route("/api/contacts")
+def api_contacts():
+    """Contacts we can address a DM to, for the Messages tab."""
+    try:
+        return jsonify({"ok": True, "contacts": mc.contact_list()})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e), "contacts": []})
+
+
 @app.route("/api/mqtt")
 def api_mqtt():
     return jsonify({"connected": state.mqtt_connected,
@@ -104,13 +113,17 @@ def api_send():
             return jsonify({"ok": False, "error": "Empty"})
         to = data.get("to")             # contact name/key -> DM
         channel = int(data.get("channel", 0))
+        from bridge.state import append_message
         if to:
             mc.send_dm(to, text)
+            # peer is the thread key, so a sent DM files with the ones received
+            append_message({"ts": time.time() * 1000, "from": "[me]", "text": text,
+                            "dm": True, "peer": data.get("peer") or to,
+                            "peer_name": data.get("peer_name") or to, "sent": True})
         else:
             mc.send_channel(channel, text)
-        from bridge.state import append_message
-        append_message({"ts": time.time() * 1000, "from": "[me]",
-                        "text": text, "channel": channel, "sent": True})
+            append_message({"ts": time.time() * 1000, "from": "[me]",
+                            "text": text, "channel": channel, "sent": True})
         return jsonify({"ok": True})
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)})
