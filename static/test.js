@@ -128,8 +128,8 @@ function nbtRender(d){
 }
 function nbtLoad(){ return fetch('/api/nbtable').then(r => r.json()).then(d => { if (d.ok) nbtRender(d); }).catch(() => {}); }
 function nbSync(){
-  const btns = ['nbt-btn', 'nbt-btn2'].map(i => document.getElementById(i)).filter(Boolean);
-  const msg = t => ['nbt-status', 'nbt-status2'].forEach(i => { const e = document.getElementById(i); if (e) e.textContent = t; });
+  const btns = [document.getElementById('nbt-btn')].filter(Boolean);
+  const msg = t => { const e = document.getElementById('nbt-status'); if (e) e.textContent = t; };
   btns.forEach(b => b.disabled = true); msg('Updating...');
   return post('/api/nbtable/sync', {}).then(d => {
     btns.forEach(b => b.disabled = false);
@@ -367,144 +367,6 @@ fetch('/api/test/status').then(r => r.json()).then(s => {
   go();
 })();
 
-// ---- Repeater (serial CLI) mode --------------------------------------------
-let repChart = null;
-function repApply(r){
-  if (!r || r.mode !== 'repeater') return;
-  document.getElementById('rep-card').style.display = '';
-  ['lt-card', 'tr-card'].forEach(id => { const e = document.getElementById(id); if (e) e.style.display = 'none'; });
-  const nb = document.getElementById('nb-btn');
-  if (nb){ nb.disabled = false; nb.onclick = repDiscover; nb.removeAttribute('onclick'); nb.addEventListener('click', repDiscover); }
-  document.querySelectorAll('.nb-type').forEach(c => { if (c.parentElement) c.parentElement.style.display = 'none'; });
-  repNeighbours(r.neighbours, r.connected);
-  if (r.radio) window.repGwPopup = '<b>Local repeater</b><br>noise floor ' + r.radio.noise_floor + ' dBm<br>last RSSI ' + r.radio.last_rssi
-    + ' dBm, SNR ' + r.radio.last_snr + ' dB' + (r.neighbours ? '<br>' + r.neighbours.length + ' neighbour(s) heard' : '');
-  document.getElementById('rep-info').textContent = (r.ver ? 'Firmware ' + r.ver + ' - ' : '') + r.port
-    + (r.connected ? '' : ' - NOT CONNECTED: ' + (r.error || ''));
-  const q = r.radio; if (!q) return;
-  ltTile('rp-nf', q.noise_floor, ' dBm'); ltTile('rp-rssi', q.last_rssi, ' dBm');
-  ltTile('rp-snr', q.last_snr, ' dB', snrColor(q.last_snr));
-  document.getElementById('rp-air').textContent = q.tx_air_secs + ' s / ' + q.rx_air_secs + ' s';
-  const p = r.packets;
-  if (p){
-    document.getElementById('rp-pk').textContent = p.recv + ' / ' + p.sent;
-    document.getElementById('rp-err').textContent = p.recv_errors;
-  }
-  if (r.neighbours) document.getElementById('rp-nb').textContent =
-    r.neighbours.length ? r.neighbours.map(n => n.raw).join('\n') : 'none heard';
-  if (!repChart && window.Chart){
-    repChart = new Chart(document.getElementById('rp-chart'), {type: 'line',
-      data: {labels: [], datasets: [
-        {label: 'RSSI', data: [], borderColor: '#4aa3ff', pointRadius: 0, tension: .2},
-        {label: 'Noise floor', data: [], borderColor: '#ff9f40', pointRadius: 0, tension: .2}]},
-      options: {animation: false, maintainAspectRatio: false, scales: {y: {title: {display: true, text: 'dBm'}}}}});
-  }
-  if (repChart){
-    const t = new Date().toLocaleTimeString('en-GB', {hour12: false});
-    repChart.data.labels.push(t); repChart.data.datasets[0].data.push(q.last_rssi);
-    repChart.data.datasets[1].data.push(q.noise_floor);
-    if (repChart.data.labels.length > 150){ repChart.data.labels.shift(); repChart.data.datasets.forEach(d => d.data.shift()); }
-    repChart.update('none');
-  }
-}
-socket.on('rep_sample', repApply);
-fetch('/api/repeater').then(r => r.json()).then(repApply).catch(() => {});
-
-// ---- Repeater test mode ------------------------------------------------------
-let rtInit = false;
-function rtFmt(sec){ const m = Math.floor(sec / 60), s = sec % 60; return m + ':' + String(s).padStart(2, '0'); }
-
-function rtRender(v){
-  if (!v) return;
-  window.rtLast = v;
-  const running = !!v.running;
-  if (!rtInit){
-    rtInit = true;
-    document.getElementById('rt-min').value = v.minutes_default;
-    document.getElementById('rt-off').checked = !!v.offline_default;
-    document.getElementById('rt-tx').value = v.assumed_tx_dbm;
-    document.getElementById('rt-max').textContent = 'max ' + v.minutes_max + ' min';
-  }
-  ['rt-min', 'rt-off', 'rt-tx'].forEach(id => document.getElementById(id).disabled = running);
-  document.getElementById('rt-start').disabled = running || !v.connected;
-  document.getElementById('rt-stop').disabled = !running;
-  document.getElementById('rt-disc').disabled = !running;
-  const st = document.getElementById('rt-state');
-  if (running){
-    st.textContent = (v.offline ? 'Repeater OFFLINE - returns to the mesh in ' : 'Testing (still forwarding) - ends in ') + rtFmt(v.remaining_s);
-    st.className = 'badge on';
-  } else {
-    st.textContent = v.restore_pending ? 'Restoring repeater to the mesh...' : (v.reason ? 'Ended: ' + v.reason : 'Idle');
-    st.className = 'badge';
-  }
-  const el = document.getElementById('rt-results');
-  if (!v.neighbours && !v.heard){ el.innerHTML = ''; return; }
-  const nb = (v.neighbours || []).map(n => '<tr><td><div class="nb-name">' + escHtml(n.name || (n.known === false ? 'unknown node' : '')) + '</div><div class="nb-id">' + escHtml(n.id) + '</div></td>'
-    + '<td style="color:' + snrColor(n.snr) + '">' + fmt(n.snr, ' dB', 2) + '</td><td>' + fmt(n.rssi, ' dBm', 0) + '</td>'
-    + '<td>' + fmt(n.pathloss_db, ' dB', 1) + '</td><td>' + n.heard + '</td><td>' + (n.age == null ? '-' : Math.round(n.age) + ' s') + '</td></tr>').join('');
-  const hv = (v.heard || []).slice().reverse().map(h => '<tr><td>' + new Date(h.ts * 1000).toLocaleTimeString('en-GB', {hour12: false})
-    + '</td><td>' + fmt(h.rssi, ' dBm', 0) + '</td><td style="color:' + snrColor(h.snr) + '">' + fmt(h.snr, ' dB', 1) + '</td><td>' + h.n + '</td></tr>').join('');
-  const dv = v.discover;
-  const dnote = !dv ? '' : dv.supported === false
-    ? '<div class="duty-note" style="color:var(--warn)">discover.neighbors is not supported by this firmware (' + escHtml(dv.reply) + ') - discovery is passive: neighbours appear when their advert is heard.</div>'
-    : dv.supported === null ? '<div class="duty-note" style="color:var(--warn)">Discovery not sent: ' + escHtml(dv.reply) + '</div>'
-    : '<div class="duty-note">discover.neighbors sent at ' + new Date(dv.ts * 1000).toLocaleTimeString('en-GB', {hour12: false}) + (dv.tx_air_s != null ? ' (' + dv.tx_air_s + ' s airtime)' : '') + (dv.reply ? ' - ' + escHtml(dv.reply) : '') + '</div>';
-  el.innerHTML = dnote + '<div class="duty-note">Packets heard this test: <b>' + v.packets_heard + '</b>'
-    + (v.noise ? ' - noise floor min/avg/max ' + v.noise.min + ' / ' + v.noise.avg + ' / ' + v.noise.max + ' dBm' : '')
-    + (v.our_tx_dbm != null ? ' - our TX power ' + v.our_tx_dbm + ' dBm' : '')
-    + (v.radio_cfg ? ' - radio ' + escHtml(v.radio_cfg) : '') + '</div>'
-    + '<table class="nb-table"><tr><th>Neighbour</th><th>SNR</th><th>RSSI*</th><th>Path loss (est.)</th><th>Adverts heard</th><th>Last heard</th></tr>'
-    + (nb || '<tr><td colspan="6"><div class="empty-state">No neighbours heard yet. Discovery is passive: a neighbour appears when its zero-hop advert arrives (repeaters advert every few hours by default).</div></td></tr>') + '</table>'
-    + '<div class="config-hint">*RSSI = repeater\'s last-packet RSSI when that neighbour\'s entry refreshed. Path loss = assumed neighbour TX (' + v.assumed_tx_dbm + ' dBm) - RSSI; antenna gains and real TX power unknown, so treat as an estimate.</div>'
-    + '<div class="config-title" style="margin-top:.6rem">Every packet heard (last 20)</div>'
-    + '<table class="nb-table"><tr><th>Time</th><th>RSSI</th><th>SNR</th><th>Pkts</th></tr>' + (hv || '<tr><td colspan="4">none yet</td></tr>') + '</table>';
-}
-
-function rtStart(){
-  const body = {minutes: parseFloat(document.getElementById('rt-min').value),
-                offline: document.getElementById('rt-off').checked,
-                assumed_tx_dbm: parseFloat(document.getElementById('rt-tx').value)};
-  if (body.offline && !confirm('This takes the repeater out of the mesh for ' + body.minutes + ' min. It returns automatically. Continue?')) return;
-  post('/api/rtest/start', body).then(d => { if (!d.ok) setStatus('rt-status', d.error, 'err'); else { setStatus('rt-status', '', ''); rtRender(d); } })
-    .catch(e => setStatus('rt-status', 'Error: ' + e, 'err'));
-}
-function rtDiscover(){ post('/api/rtest/discover').then(d => setStatus('rt-status', d.ok ? 'Discovery sent' : d.error, d.ok ? 'ok' : 'err')).catch(() => {}); }
-function rtStop(){ post('/api/rtest/stop').then(rtRender).catch(() => {}); }
-
-socket.on('rtest_state', rtRender);
-socket.on('rtest_update', rtRender);
-setInterval(() => { if (document.getElementById('rep-card').style.display !== 'none') fetch('/api/rtest/status').then(r => r.json()).then(rtRender).catch(() => {}); }, 5000);
-fetch('/api/rtest/status').then(r => r.json()).then(rtRender).catch(() => {});
-
-// Neighbours tab in repeater mode: the repeater's own neighbour table, live.
-let repNbLast = null;
-function repNeighbours(rows, connected){
-  repNbLast = rows || repNbLast;
-  const el = document.getElementById('nb-results'); if (!el) return;
-  const rt = (window.rtLast && window.rtLast.neighbours) || [];
-  const byId = {}; rt.forEach(n => byId[n.id] = n);
-  document.getElementById('nb-count').textContent = (rows ? rows.length : 0) + ' found';
-  if (!rows || !rows.length){ el.innerHTML = ''; return; }
-  el.innerHTML = '<table class="nb-table"><tr><th>Node</th><th>SNR</th><th>RSSI*</th><th>Path loss (est.)</th><th>Last heard</th><th>Position</th></tr>'
-    + rows.map(r => { const t = byId[r.id] || {};
-      return '<tr><td><div class="nb-name">' + escHtml(r.name || 'unknown node') + '</div><div class="nb-id">' + escHtml(r.id) + '</div></td>'
-        + '<td style="color:' + snrColor(r.snr_db) + '">' + fmt(r.snr_db, ' dB', 2) + '</td><td>' + fmt(t.rssi, ' dBm', 0) + '</td><td>' + fmt(t.pathloss_db, ' dB', 1) + '</td>'
-        + '<td>' + (r.age_s == null ? '-' : r.age_s + ' s ago') + '</td><td>' + (r.lat != null ? r.lat.toFixed(4) + ', ' + r.lon.toFixed(4) : '-') + '</td></tr>'; }).join('')
-    + '</table><div class="config-hint" style="margin:.4rem 1rem">*RSSI and path loss are filled in when the neighbour\'s advert is heard while the bridge is watching.</div>';
-}
-function repDiscover(){
-  const st = document.getElementById('nb-status'); st.textContent = 'Sending discover.neighbors...'; st.className = 'send-status';
-  post('/api/rtest/discover').then(d => {
-    if (!d.ok){ setStatus('nb-status', d.error, 'err'); return; }
-    const x = d.discover || {};
-    st.textContent = x.supported ? 'Discovery sent' + (x.tx_air_s != null ? ' (' + x.tx_air_s + ' s airtime)' : '') + ' - results appear as neighbours answer'
-                                 : 'Firmware has no discover.neighbors - listening passively (' + (x.reply || '') + ')';
-    if (d.neighbours) repNeighbours(d.neighbours, true);
-  }).catch(e => setStatus('nb-status', 'Error: ' + e, 'err'));
-}
-
-setInterval(() => { try { if (window.repGwPopup && typeof gatewayMarker !== 'undefined' && gatewayMarker) gatewayMarker.setPopupContent(window.repGwPopup); } catch (e) {} }, 2000);
-
 // ---- Map: public repeaters at their known positions + simulated link lines --------------
 let simLayer = null, simTimer = null;
 window.simKeys = new Set();
@@ -580,7 +442,7 @@ function drawSim(d){
   if (loc.lat != null && loc.lon != null){
     GATEWAY_LAT = loc.lat; GATEWAY_LON = loc.lon;
     if (gatewayMarker){ gatewayMarker.setLatLng([loc.lat, loc.lon]);
-      if (!window.repGwPopup) gatewayMarker.setPopupContent('<b>' + escHtml(loc.name || 'Local repeater') + '</b><br>position from ' + escHtml(loc.source) + '<br>antenna gain ' + loc.gain_dbi + ' dBi (' + escHtml(loc.gain_src) + ')'); }
+      gatewayMarker.setPopupContent('<b>' + escHtml(loc.name || 'This node') + '</b><br>position from ' + escHtml(loc.source) + '<br>antenna gain ' + loc.gain_dbi + ' dBi (' + escHtml(loc.gain_src) + ')'); }
   }
   setTimeout(() => { refGhost(); antGhost(); }, 0); // keep/redraw the reference + preset ghosts once the map is ready
   if (!document.getElementById('sim-toggle').checked){ info.textContent = ''; return; }
