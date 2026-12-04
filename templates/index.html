@@ -165,7 +165,7 @@
 
     <div class="config-section" id="best-card">
       <div class="config-title">Best bearing</div>
-      <div class="duty-note">Two ways to answer the same question. The <b>planner</b> works it out from the terrain without transmitting &mdash; which public repeaters this node can see over the ground (4/3-earth, Fresnel, 90 m elevation data, assumed mast heights), and which azimuth reaches the most. Buildings and trees are not modelled. A <b>sweep</b> measures it instead: it turns the antenna through a span, sends one zero-hop Discover at each stop, logs the SNR/RSSI that comes back, then returns to its starting bearing.</div>
+      <div class="duty-note">Two ways to answer the same question. The <b>planner</b> works it out from the terrain without transmitting &mdash; which public repeaters this node can see over the ground (4/3-earth, Fresnel, 90 m elevation data, assumed mast heights), and which azimuth reaches the most. Buildings and trees are not modelled. A <b>sweep</b> measures it instead: it turns the antenna through a span <i>centred on wherever it currently points</i>, sends one zero-hop Discover at each stop, logs the SNR/RSSI that comes back, then returns to its starting bearing. To sweep around one neighbour, press <b>Point</b> on its row first.</div>
       <div class="config-actions"><button class="btn btn-send" id="plan-btn" onclick="planRun()">Analyse terrain</button>
         <button class="btn btn-share" onclick="aimAt('heard')">Aim at heard neighbours</button>
         <button class="btn" onclick="aimAt('best')">Use planner best</button>

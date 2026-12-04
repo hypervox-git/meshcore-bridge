@@ -14,19 +14,20 @@ event-to-UI field mapping on your device (see "Bring-up").
 
 | Tab | What it does |
 |---|---|
-| Dashboard | Live stats (incl. antenna bearing), zoomable node map, node list; **Update neighbour table** button |
-| Map | Public repeaters and simulated links, antenna beam and ghost patterns, steer from a repeater's popup |
-| Antenna | **Live rotator control first** (bearing, turn, go to, set pointing, STOP); antenna, planner, steering and mount set-up in folding sections below |
-| Neighbours | Discover table and the persistent neighbour table (public database + heard state) |
-| Link test | Local repeater (serial), live link test (RSSI / noise floor), traceroute |
-| System | Packet log (CSV export), MQTT monitor, REST endpoint list |
+| **Messages** | The entrypoint. Conversations on the left (the public channel, then one thread per direct contact), the thread in the middle, and a radio-context rail on the right: antenna bearing, node and packet counts, who has been heard recently |
+| Aim | Compass and controls (bearing, turn, go to, set pointing, STOP), the map with public repeaters, beam and ghost patterns, the neighbour table with per-row **Point** / **Test**, and **Best bearing** (line-of-sight planner + antenna sweep) |
+| Set up | Antenna model, and mount &amp; steering settings |
+| Diagnostics | Link test (RSSI / noise floor), traceroute, node cards, packet log (CSV export), MQTT monitor, REST endpoint list |
 
 The header always shows the radio, MQTT and **mount** state (tap the mount chip for the controls). While the mount is turning, a
 red strip with a **Stop** button appears under the tabs on every page.
 
-A separate phone-sized page, `/rotator`, has only the rotator controls (big buttons, live bearing, STOP).
+On a phone the **Aim** tab reflows compass-first with large touch targets, so it *is* the rotator page. The old
+`/rotator` URL redirects there and stays valid for existing bookmarks and Home Assistant cards.
 
-The page you are on is kept in the URL (`/#mqtt`, `/#test`, ...), so a reload or a bookmark reopens it.
+The page you are on is kept in the URL (`/#aim`, `/#messages`, `/#log`, ...), so a reload or a bookmark reopens it.
+Links made before the Dec 2026 restructure still work: `#map`, `#antenna`, `#steer` and `#neighbors` all open **Aim**,
+and `#test` opens the link test.
 
 ## What changed from the Meshtastic bridge
 
@@ -138,8 +139,8 @@ Two ways, which can be combined:
    *Go to bearing* number, and buttons *Stop* and *Turn -5 / -1 / +1 / +5*. State is retained on `<MQTT_TOPIC>/mount/state`;
    commands go to `<MQTT_TOPIC>/mount/goto` (0-360), `/nudge` (-90..90) and `/stop`. They are validated and run through the same
    code, travel limit and move guard as the web page.
-2. **The full UI in an iframe** (plain `http://` only, see above): an `iframe` card for `http://<bridge-ip>:5001/#antenna`
-   (desktop) and `http://<bridge-ip>:5001/rotator` (phone). Use the bridge's IP address rather than its hostname.
+2. **The full UI in an iframe** (plain `http://` only, see above): an `iframe` card for `http://<bridge-ip>:5001/#aim`,
+   which is compass-first on a phone and map-plus-compass on a desktop. Use the bridge's IP address rather than its hostname.
 
 Anyone who can publish to those MQTT topics can move the antenna: keep the broker private, as for the rest of the bridge.
 

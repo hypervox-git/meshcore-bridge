@@ -108,7 +108,7 @@ function nbtRender(d){
     + (d.our_name ? ' (range/bearing from ' + escHtml(d.our_name) + ')' : '')
     + (d.last_error ? '. <span style="color:var(--danger,#e55)">' + escHtml(d.last_error) + '</span>' : '') + '</div>';
   if (!rows.length) { el.innerHTML = h + '<div class="empty-state">Press "Update from public database" to list the repeaters near this one.</div>'; return; }
-  h += '<table class="nb-table"><tr><th>Node</th><th>Range</th><th>Bearing</th><th>Heard</th><th>RSSI</th><th>SNR</th></tr>';
+  h += '<table class="nb-table"><tr><th>Node</th><th>Range</th><th>Bearing</th><th>Heard</th><th>RSSI</th><th>SNR</th><th></th></tr>';
   h += rows.map(e => {
     const age = e.heard_ts != null ? (d.now - e.heard_ts) + el_s : null;
     const on = age != null && age <= d.active_s;
@@ -122,10 +122,26 @@ function nbtRender(d){
       + '<td>' + (e.bearing_deg == null ? '-' : Math.round(e.bearing_deg) + '&deg;') + '</td>'
       + '<td>' + (age == null ? 'never' : nbtAge(age) + ' ago' + via) + '</td>'
       + '<td class="' + old + '" title="' + tip + '">' + (e.rssi == null ? '-' : fmt(e.rssi, ' dBm', 0)) + az + '</td>'
-      + '<td class="' + old + '" title="' + tip + '">' + (e.snr == null ? '-' : fmt(e.snr, ' dB', 1)) + az + '</td></tr>';
+      + '<td class="' + old + '" title="' + tip + '">' + (e.snr == null ? '-' : fmt(e.snr, ' dB', 1)) + az + '</td>'
+      + '<td class="nb-act">' + nbActions(e) + '</td></tr>';
   }).join('') + '</table>';
   el.innerHTML = h;
 }
+
+// Per-row actions, so the thing you act on carries its own controls rather than
+// sending you to another tab to retype its bearing.
+function nbActions(e){
+  const name = (aliases[e.key] || e.name || e.key.slice(0, 8));
+  let h = '';
+  if (e.bearing_deg != null)
+    h += '<button class="btn btn-xs" title="Turn the antenna to ' + Math.round(e.bearing_deg) + '°"'
+      + ' onclick="nbPoint(' + e.bearing_deg.toFixed(1) + ',' + JSON.stringify(name).replace(/"/g, '&quot;') + ')">Point</button>';
+  if (tmTargets.some(t => t.id && e.key && (t.id.indexOf(e.key.slice(0, 8)) === 0 || e.key.indexOf(t.id) === 0)))
+    h += '<button class="btn btn-xs" title="Open the live link test against this node"'
+      + ' onclick="jumpToTest(' + JSON.stringify(e.key).replace(/"/g, '&quot;') + ')">Test</button>';
+  return h;
+}
+function nbPoint(az, name){ return steerSend(Math.round(az * 10) / 10, name); }
 function nbtLoad(){ return fetch('/api/nbtable').then(r => r.json()).then(d => { if (d.ok) nbtRender(d); }).catch(() => {}); }
 function nbSync(){
   const btns = [document.getElementById('nbt-btn')].filter(Boolean);

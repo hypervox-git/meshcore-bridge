@@ -279,15 +279,19 @@ def test_guard_clean_move_has_no_fault_and_saves_pointing(mount):
     assert sw.status()['fault'] is None
 
 
-def test_rotator_page_and_goto_route(mount):
+def test_rotator_url_redirects_to_aim_and_goto_route(mount):
+    """The standalone /rotator page was retired in Dec 2026 — the Aim tab reflows
+    compass-first on a phone. The URL still answers, because it is bookmarked on
+    phones and embedded in Home Assistant cards."""
     from bridge import web  # noqa: F401
     from bridge.extensions import app
     c = app.test_client()
     page = c.get('/rotator')
-    html = page.get_data(as_text=True)
-    assert page.status_code == 200 and 'id="stop"' in html and 'viewport-fit=cover' in html
-    for url in ('/api/mount/goto', '/api/mount/nudge', '/api/mount/calibrate', '/api/mount/restore', '/api/mount/stop'):
-        assert url in html
+    assert page.status_code == 302 and page.headers['Location'] == '/#aim'
+    html = c.get('/').get_data(as_text=True)
+    assert 'id="rot-card"' in html and 'id="rot-goto"' in html
+    for fn in ('mountStop()', 'rotGoto()', 'rotCalibrate()', 'rotTurn(', 'mountRestore()'):
+        assert fn in html
     r = c.post('/api/mount/goto', json={'azimuth': 120}).get_json()
     assert r['ok'] is False and 'calibrated' in r['error']
     assert c.post('/api/mount/calibrate', json={'bearing': 95}).get_json()['ok']

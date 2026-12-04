@@ -674,7 +674,7 @@ const API_ENDPOINTS=[
   {method:'POST',path:'/api/mount/calibrate',desc:'Record the bearing the antenna points at now. Body: {settings?}'},
   {method:'POST',path:'/api/mount/nudge',desc:'Turn the antenna by a few degrees. Body: {delta}'},
   {method:'POST',path:'/api/mount/goto',desc:'Slew the antenna to a bearing. Body: {azimuth} 0-360'},
-  {method:'GET',path:'/rotator',desc:'Phone-sized rotator page (jog, go to, set pointing, stop)'},
+  {method:'GET',path:'/rotator',desc:'Retired: redirects to the Aim tab, which is the rotator page on a phone'},
   {method:'POST',path:'/api/mount/restore',desc:'After a mount power cycle: re-pair it with its last known bearing'},
   {method:'POST',path:'/api/mount/stop',desc:'Stop the mount'},
   {method:'GET',path:'/api/nbtable',desc:'Persistent neighbour table (public-database repeaters + heard/discovered state, range, bearing)'},

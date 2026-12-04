@@ -374,3 +374,13 @@
   /* Conversation strip: an empty section would otherwise take a slot of its own */
   .msg-rail#conv-rail .rail-empty{display:none}
 }
+
+/* Per-neighbour actions in the Aim table */
+.nb-act{white-space:nowrap;text-align:right}
+.btn-xs{padding:2px 7px;font-size:9px;margin-left:3px}
+
+@media(max-width:760px){
+  /* Aim is the rotator page on a phone: number fields match the 44px buttons
+     beside them, so nothing in the control block is an awkward tap. */
+  #rot-card .config-num{min-height:44px;font-size:16px}
+}

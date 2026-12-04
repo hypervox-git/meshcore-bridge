@@ -1,5 +1,5 @@
 # Flask routes for the MeshCore bridge.
-from flask import jsonify, request, render_template
+from flask import jsonify, redirect, request, render_template
 
 from config import (SERIAL_PORT, GATEWAY_LAT, GATEWAY_LON, MAX_TRAIL, NODE_DB_FILE,
                     POS_HIST_FILE, POS_HIST_DAYS, MQTT_BROKER, MQTT_PORT, MQTT_TOPIC,
@@ -300,8 +300,10 @@ def api_mount_nudge():
 
 @app.route("/rotator")
 def rotator_page():
-    """Phone-sized control page for the mount (jog, goto, set pointing, stop)."""
-    return render_template("rotator.html")
+    """Retired Dec 2026: the Aim tab reflows compass-first on a phone, so it is
+    the rotator page. Kept as a redirect because this URL is bookmarked on
+    phones and embedded in Home Assistant cards."""
+    return redirect("/#aim", code=302)
 
 
 @app.route("/api/mount/goto", methods=["POST"])
