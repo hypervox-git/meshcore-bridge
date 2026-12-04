@@ -111,24 +111,52 @@ def _on_dm(event):
     nid = _node_id(p)
     text = _g(p, 'text', 'msg', 'message', default='')
     snr = _g(p, 'SNR', 'snr')
-    ts = int(_g(p, 'sender_timestamp', 'timestamp', default=time.time()))
+    ts = _msg_ts(p)
     if text:
         append_message({'ts': ts * 1000, 'from': nid, 'text': text, 'channel': 0, 'sent': False})
-    _emit_packet({'from': nid, 'fromId': nid, 'channel': 0, 'rxSnr': snr,
+    _emit_packet({'from': nid, 'fromId': nid, 'channel': 0, 'rxSnr': snr, 'rxTime': ts,
                   'decoded': {'portnum': 'TEXT_MESSAGE_APP', 'text': text}})
     _publish_node(nid, snr=snr)
+
+
+_NAME_MAX = 32          # MeshCore adv_name limit
+
+
+def _msg_ts(p):
+    """Sender's clock, in whole seconds. Falls back to now when it is missing or
+    obviously wrong (a node with an unset RTC reports 0 / 1970)."""
+    try:
+        ts = int(_g(p, 'sender_timestamp', 'recv_time', 'timestamp', default=0))
+    except (TypeError, ValueError):
+        ts = 0
+    return ts if ts >= 946684800 else int(time.time())      # 946684800 = 2000-01-01
+
+
+def _split_sender(text):
+    """MeshCore channel messages carry no pubkey - the sender prefixes its own name
+    into the text as 'Name: message'. Pull it out so the chat shows who sent it
+    instead of '?'. Returns (sender_or_None, text_without_the_prefix)."""
+    head, sep, tail = text.partition(': ')
+    if sep and tail and 0 < len(head) <= _NAME_MAX and '\n' not in head:
+        return head.strip(), tail
+    return None, text
 
 
 def _on_chan(event):
     p = event.payload or {}
     ch = int(_g(p, 'channel', 'channel_idx', 'chan', default=0))
-    nid = _node_id(p)
     text = _g(p, 'text', 'msg', 'message', default='')
+    sender, body = _split_sender(text)
+    nid = sender or _node_id(p)
+    snr = _g(p, 'SNR', 'snr')
+    rssi = _g(p, 'RSSI', 'rssi')
+    ts = _msg_ts(p)
     if text:
-        append_message({'ts': int(time.time()) * 1000, 'from': nid, 'text': text,
+        append_message({'ts': ts * 1000, 'from': nid, 'text': body,
                         'channel': ch, 'sent': False})
-    _emit_packet({'from': nid, 'fromId': nid, 'channel': ch,
-                  'decoded': {'portnum': 'TEXT_MESSAGE_APP', 'text': text}})
+    _emit_packet({'from': nid, 'fromId': nid, 'channel': ch, 'rxTime': ts,
+                  'rxSnr': snr, 'rxRssi': rssi,
+                  'decoded': {'portnum': 'TEXT_MESSAGE_APP', 'text': body}})
 
 
 def _on_advert(event):
@@ -320,6 +348,15 @@ def request_telemetry(dst):
 
 # ---- lifecycle ---------------------------------------------------------------
 
+_started = False
+
+
 def start():
+    # Idempotent: repeater_cli may hand over to us after the node's role changed, and
+    # a second loop would fight for the same serial port.
+    global _started
+    if _started:
+        return
+    _started = True
     mqtt_bridge.send_hook = send_channel   # MQTT inject -> channel-0 send
     threading.Thread(target=_run_loop, daemon=True, name="meshcore-loop").start()

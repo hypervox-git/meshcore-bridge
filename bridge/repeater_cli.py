@@ -34,6 +34,9 @@ SLOW_EVERY = 5                          # packets/neighbours every Nth radio pol
 hooks = []             # callables(snapshot) - run after every poll cycle (test mode)
 on_connect = []        # callables() - run after (re)connecting
 on_lost = []           # callables() - run when the serial link drops
+on_wrong_firmware = [] # callables() - the node is NOT running repeater firmware (role changed);
+                       # app.py wires this to meshcore_io.start() so the bridge hands over
+                       # to the companion protocol instead of retrying the CLI for ever.
 test_active = threading.Event()   # set by repeater_test: poll fast, include neighbours each cycle
 SAMPLE = max(float(_c('REP_TEST_SAMPLE', 1.0)), 0.5)
 
@@ -128,15 +131,28 @@ def parse_snr(v):
         return None
 
 
+_HEX_ID = re.compile(r'^[0-9a-fA-F]{2,64}$')
+
+
+def _is_pubkey_prefix(s):
+    """A neighbour row's first column is a hex pubkey prefix. Anything else is the
+    firmware's own chatter (banners, 'neighbors -> ...' echoes) and must NOT become a
+    node: a bogus id used to create node_db entries such as '!eighbors' / '!neigh 35'."""
+    return bool(_HEX_ID.match(str(s or '').strip()))
+
+
 def parse_neighbours(lines):
-    """Lenient: 'none' -> []; 'a:b:c' style lines -> {id, age, snr, raw}; else raw only."""
+    """Lenient about layout, strict about the id: 'none' -> []; '<hex>:age:snr' ->
+    {id, age_s, snr, snr_db, raw}; any other line is kept as raw only (no id), so
+    downstream code skips it instead of inventing a node."""
     if not lines or any('-none-' in t for t in lines):
         return []
     rows = []
     for t in lines:
         parts = t.split(':')
-        if len(parts) >= 3:
-            rows.append({'id': parts[0], 'age_s': parts[1], 'snr': parts[2], 'snr_db': parse_snr(parts[2]), 'raw': t})
+        if len(parts) >= 3 and _is_pubkey_prefix(parts[0]):
+            rows.append({'id': parts[0].strip(), 'age_s': parts[1], 'snr': parts[2],
+                         'snr_db': parse_snr(parts[2]), 'raw': t})
         else:
             rows.append({'raw': t})
     return rows
@@ -197,6 +213,36 @@ def snapshot():
                 port=PORT, error=state.last_serial_error[0])
 
 
+def _is_repeater_cli():
+    """True if the node answers the repeater text CLI.
+
+    Companion firmware speaks a binary protocol on the same port, so `stats-radio`
+    returns no JSON (usually nothing at all). That is how we tell the two apart
+    without reflashing anything.
+    """
+    return _json_of(_cmd('stats-radio')) is not None
+
+
+def _hand_over():
+    """Node is not a repeater: release the port and let the companion path take it."""
+    global _ser
+    _set(False, 'node is not running repeater firmware (companion?) - handing over')
+    print("[repeater] 'stats-radio' got no reply: this node is NOT running repeater "
+          "firmware. Releasing the port and switching to the companion protocol.")
+    try:
+        if _ser:
+            _ser.close()
+    except Exception:
+        pass
+    _ser = None
+    time.sleep(1.0)                                          # let the OS free the port
+    for h in on_wrong_firmware:
+        try:
+            h()
+        except Exception as e:
+            print(f"[repeater] hand-over failed: {e}")
+
+
 def _loop():
     global _ser
     delay, n = 5, 0
@@ -204,6 +250,9 @@ def _loop():
         try:
             _ser = _open()
             time.sleep(1.5)                                  # let a booting node settle
+            if not _is_repeater_cli():
+                _hand_over()
+                return                                       # stop the CLI poller for good
             latest['ver'] = (_cmd('ver') or [None])[0]
             latest['name'] = _clean_reply((_cmd('get name') or [None])[0])
             latest['radio_cfg'] = _clean_reply((_cmd('get radio') or [None])[0])

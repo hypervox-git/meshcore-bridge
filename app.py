@@ -14,9 +14,15 @@ def main():
     skywatcher.start()                # keeps the modelled antenna aim equal to the mount's real bearing
     nbtable.start()                   # persistent neighbour table (+ 24 h public-database sync)
     sweep.load()                      # last antenna sweep, so its results survive a restart
-    if getattr(config, 'SERIAL_MODE', 'companion') == 'repeater':
+    # "companion" / "repeater" force a path; "auto" (default) probes the node and picks.
+    # Either way, if the CLI poller finds the node is NOT repeater firmware (it was
+    # reflashed to a companion), it releases the port and hands over to meshcore_io —
+    # so changing the node's role no longer needs a config edit to start working.
+    mode = getattr(config, 'SERIAL_MODE', 'auto')
+    if mode in ('repeater', 'auto'):
         repeater_test.install_exit_hooks()
         repeater_cli.hooks.append(nbtable.on_sample)   # heard neighbours -> table
+        repeater_cli.on_wrong_firmware.append(meshcore_io.start)
         repeater_cli.start()          # CLI polling of a repeater node + time-boxed test mode
     else:
         meshcore_io.start()

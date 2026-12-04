@@ -145,9 +145,16 @@ Anyone who can publish to those MQTT topics can move the antenna: keep the broke
 
 ### Repeater mode (no companion node)
 
-If the node on `SERIAL_PORT` runs **Repeater** firmware (its USB serial is a text CLI, so the
-companion handshake fails with "No response from meshcore node"), set `SERIAL_MODE = "repeater"`
-in `config.py`. The bridge then polls `stats-radio`, `stats-packets` and `neighbors` read-only
+`SERIAL_MODE = "auto"` (the default) probes the node on start-up and picks the right path, so
+you do not normally set this at all. If the node answers the repeater text CLI it is polled as
+a repeater; otherwise the companion protocol is used. **A node reflashed from Repeater to
+Companion firmware is picked up automatically** — the CLI poller notices `stats-radio` has gone
+quiet, releases the serial port and hands over to the companion path, instead of retrying the
+CLI for ever (which silently stops all messages, adverts and telemetry reaching the dashboard).
+
+To pin it, set `SERIAL_MODE = "repeater"` in `config.py` when the node on `SERIAL_PORT` runs
+**Repeater** firmware (its USB serial is a text CLI, so the companion handshake fails with
+"No response from meshcore node"). The bridge then polls `stats-radio`, `stats-packets` and `neighbors` read-only
 and shows live noise floor / RSSI / SNR, airtime, packet counters and directly-heard
 neighbours on the **Test** tab. Nothing is transmitted.
 
@@ -165,7 +172,8 @@ listed as `repeater <id>`), the **Map** (lines from `GATEWAY_LAT/LON` to each lo
 by SNR and labelled with path loss; shown for an hour) and MQTT (`rssi`, `snr`, `pathloss` sensors).
 Path loss = assumed neighbour TX power (`ASSUMED_NEIGHBOUR_TX_DBM`) - measured RSSI, so it is
 an estimate. Discovery, traceroute and remote
-polling need a Companion-USB node (`SERIAL_MODE = "companion"`, the default).
+polling need a Companion-USB node (`SERIAL_MODE = "companion"`, or `"auto"` with companion
+firmware flashed).
 
 ### Public repeaters and simulated links (map)
 

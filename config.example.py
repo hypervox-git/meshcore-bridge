@@ -1,10 +1,14 @@
 # Copy to config.py and edit. config.py is git-ignored.
 SERIAL_PORT     = "/dev/serial/by-id/usb-CHANGEME"   # MeshCore node flashed as a SERIAL companion
 BAUD_RATE       = 115200
+# "auto"      = probe the node and pick (recommended). If it answers the repeater text
+#               CLI it is polled as a repeater; otherwise the companion protocol is used.
+#               A node reflashed from repeater to companion is picked up automatically,
+#               with no config edit, on the next reconnect.
 # "companion" = node runs Companion-USB firmware (full features).
 # "repeater"  = node runs Repeater firmware: read-only local RSSI/noise-floor/neighbours
 #               via its serial CLI (no discovery/traceroute/remote polling).
-SERIAL_MODE     = "companion"
+SERIAL_MODE     = "auto"
 MESHCORE_DEBUG  = False        # True logs raw event payloads (use to confirm field mapping)
 MQTT_BROKER     = "127.0.0.1"
 MQTT_PORT       = 1883
