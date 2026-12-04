@@ -49,6 +49,21 @@ def load_all():
         store.update(load_json(path, {}))
 
 
+def thread_id(entry):
+    """Which conversation a stored message belongs to.
+
+    'dm:<peer>' for a direct message with one contact, 'ch:<index>' for a channel.
+    A message with no 'peer' is a channel message, so logs written before DMs got
+    their own threads keep reading as channel traffic rather than being guessed at.
+    The frontend uses the same two prefixes as its thread keys.
+    """
+    peer = entry.get('peer')
+    if peer:
+        return 'dm:' + str(peer)
+    ch = entry.get('channel')
+    return 'ch:' + str(int(ch) if ch is not None else 0)
+
+
 def append_message(entry):
     message_log.append(entry)
     if len(message_log) > MAX_LOG:

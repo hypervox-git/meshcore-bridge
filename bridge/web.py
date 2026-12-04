@@ -103,14 +103,17 @@ def api_send():
         if not text:
             return jsonify({"ok": False, "error": "Empty"})
         to = data.get("to")             # contact name/key -> DM
-        channel = int(data.get("channel", 0))
+        from bridge.state import append_message
         if to:
             mc.send_dm(to, text)
+            # file it in that contact's thread, not channel 0
+            append_message({"ts": time.time() * 1000, "from": "[me]", "text": text,
+                            "peer": to, "channel": None, "sent": True})
         else:
+            channel = int(data.get("channel", 0))
             mc.send_channel(channel, text)
-        from bridge.state import append_message
-        append_message({"ts": time.time() * 1000, "from": "[me]",
-                        "text": text, "channel": channel, "sent": True})
+            append_message({"ts": time.time() * 1000, "from": "[me]", "text": text,
+                            "channel": channel, "sent": True})
         return jsonify({"ok": True})
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)})

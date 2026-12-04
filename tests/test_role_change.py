@@ -151,3 +151,34 @@ def test_is_pubkey_prefix():
     assert not rc._is_pubkey_prefix('n  -> 35')
     assert not rc._is_pubkey_prefix('')
     assert not rc._is_pubkey_prefix(None)
+
+
+# ---- direct messages get their own thread -----------------------------------
+
+def test_dm_is_filed_against_its_contact_not_channel_zero(monkeypatch):
+    """A DM filed as channel 0 lands in the public channel's thread, interleaved
+    with public traffic. It belongs to a conversation with one contact."""
+    msgs, packets = _capture(monkeypatch)
+    io._on_dm(Event({'type': 'PRIV', 'pubkey_prefix': 'a1b2c3d4e5f6',
+                     'text': 'login ok', 'SNR': -7.0, 'sender_timestamp': 1796300000}))
+    assert msgs[0]['peer'] == '!a1b2c3d4'
+    assert msgs[0]['channel'] is None
+    assert packets[0]['peer'] == '!a1b2c3d4'
+    assert packets[0]['channel'] is None
+
+
+def test_thread_id_separates_dms_from_channels():
+    from bridge.state import thread_id
+    assert thread_id({'peer': '!a1b2c3d4', 'channel': None}) == 'dm:!a1b2c3d4'
+    assert thread_id({'from': 'M0ABC', 'channel': 0}) == 'ch:0'
+    assert thread_id({'from': 'M0ABC', 'channel': 2}) == 'ch:2'
+    # a log written before DMs had threads: no 'peer', so it stays channel traffic
+    assert thread_id({'from': 'M0ABC'}) == 'ch:0'
+    assert thread_id({'from': 'M0ABC', 'channel': None}) == 'ch:0'
+
+
+def test_channel_message_is_not_given_a_peer(monkeypatch):
+    msgs, _ = _capture(monkeypatch)
+    io._on_chan(Event({'channel_idx': 0, 'text': 'M0ABC: hello', 'sender_timestamp': 1796300000}))
+    assert msgs[0].get('peer') is None
+    assert msgs[0]['channel'] == 0

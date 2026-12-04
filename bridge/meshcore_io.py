@@ -112,9 +112,14 @@ def _on_dm(event):
     text = _g(p, 'text', 'msg', 'message', default='')
     snr = _g(p, 'SNR', 'snr')
     ts = _msg_ts(p)
+    # A DM is a conversation with one contact, NOT channel 0. Filing it as channel 0
+    # (which is what this did until Dec 2026) drops private replies into the public
+    # channel's thread, interleaved with public traffic.
     if text:
-        append_message({'ts': ts * 1000, 'from': nid, 'text': text, 'channel': 0, 'sent': False})
-    _emit_packet({'from': nid, 'fromId': nid, 'channel': 0, 'rxSnr': snr, 'rxTime': ts,
+        append_message({'ts': ts * 1000, 'from': nid, 'text': text,
+                        'peer': nid, 'channel': None, 'sent': False})
+    _emit_packet({'from': nid, 'fromId': nid, 'peer': nid, 'channel': None,
+                  'rxSnr': snr, 'rxTime': ts,
                   'decoded': {'portnum': 'TEXT_MESSAGE_APP', 'text': text}})
     _publish_node(nid, snr=snr)
 
