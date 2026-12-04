@@ -361,7 +361,9 @@ def test_routes_register_and_degrade_cleanly():
         assert path in rules
     c = app.test_client()
     page = c.get('/').get_data(as_text=True)
-    assert 'page-neighbors' in page and 'page-test' in page and '/static/test.js' in page
+    # Messages / Aim / Set up, with the link test behind the Diagnostics drawer
+    assert 'page-messages' in page and 'page-aim' in page and 'page-setup' in page
+    assert 'page-diag-link' in page and '/static/test.js' in page
     r = c.post('/api/neighbors/discover', json={}).get_json()
     assert r['ok'] is False and 'loop' in r['error']          # loop not started in tests -> clean JSON error
     assert c.get('/api/test/status').get_json()['connected'] is False

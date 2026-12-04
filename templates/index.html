@@ -17,101 +17,87 @@
     <div class="status-bar">
       <div class="si"><div class="dot" id="serial-dot"></div><span id="serial-status">Serial</span></div>
       <div class="si"><div class="dot" id="mqtt-dot"></div><span id="mqtt-status">MQTT</span></div>
-      <div class="si chip" id="mount-chip" onclick="showPage('antenna')" title="Antenna rotator - tap for controls"><div class="dot idle" id="mount-dot"></div><span id="mount-chip-text">Mount</span></div>
+      <div class="si chip" id="mount-chip" onclick="showPage('aim')" title="Antenna rotator - tap for controls"><div class="dot idle" id="mount-dot"></div><span id="mount-chip-text">Mount</span></div>
+      <div class="si sys-inline" title="Pi: CPU, RAM, temperature, uptime"><span class="sys-k">cpu</span><span class="sys-val" id="sys-cpu">-</span><span class="sys-k">ram</span><span class="sys-val" id="sys-ram">-</span><span class="sys-k">temp</span><span class="sys-val" id="sys-temp">-</span><span class="sys-k">up</span><span class="sys-val sys-ok" id="sys-uptime">-</span></div>
       <button class="hdr-btn" id="notif-btn" onclick="toggleNotif()">Notify</button>
       <button class="hdr-btn" onclick="flushNodeDb()" title="Flush stored nodes + locations">Flush DB</button>
       <span id="clock"></span>
     </div>
   </div>
-  <div class="sysinfo-bar">
-    <div class="sys-item"><span style="color:var(--text-muted);font-size:10px">CPU</span><span class="sys-val" id="sys-cpu">-</span></div>
-    <div class="sys-item"><span style="color:var(--text-muted);font-size:10px">RAM</span><span class="sys-val" id="sys-ram">-</span></div>
-    <div class="sys-item"><span style="color:var(--text-muted);font-size:10px">Temp</span><span class="sys-val" id="sys-temp">-</span></div>
-    <div class="sys-item"><span style="color:var(--text-muted);font-size:10px">Uptime</span><span class="sys-val sys-ok" id="sys-uptime">-</span></div>
-  </div>
 </header>
 
 <nav id="main-nav">
-  <div class="nav-tab active" data-page="dashboard" onclick="showPage('dashboard')">Dashboard</div>
-  <div class="nav-tab" data-page="map" onclick="showPage('map')">Map</div>
-  <div class="nav-tab" data-page="antenna" onclick="showPage('antenna')">Antenna</div>
-  <div class="nav-tab" data-page="neighbors" onclick="showPage('neighbors')">Neighbours</div>
-  <div class="nav-tab" data-page="test" onclick="showPage('test')">Link test</div>
-  <div class="nav-tab" data-page="system" onclick="showPage(sysPage())">System <span class="badge" id="log-count" style="margin-left:4px">0</span></div>
+  <div class="nav-tab active" data-page="messages" onclick="showPage('messages')">Messages<span class="pip" id="pip-msg"></span></div>
+  <div class="nav-tab" data-page="aim" onclick="showPage('aim')">Aim<span class="nav-sub" id="nav-ant"></span></div>
+  <div class="nav-tab" data-page="setup" onclick="showPage('setup')">Set up</div>
+  <div class="nav-tab nav-right" data-page="diag" onclick="showPage(diagPage())">Diagnostics</div>
 </nav>
+
+<div class="subnav" id="diag-nav" style="display:none">
+  <a data-page="diag-link" onclick="showPage('diag-link')">Link test</a>
+  <a data-page="diag-nodes" onclick="showPage('diag-nodes')">Nodes</a>
+  <a data-page="log" onclick="showPage('log')">Packet log</a>
+  <a data-page="mqtt" onclick="showPage('mqtt')">MQTT monitor</a>
+  <a data-page="apidocs" onclick="showPage('apidocs')">API</a>
+</div>
 
 <!-- Mount moving: visible on every tab, with a Stop button -->
 <div id="mount-slew" class="mount-slew" style="display:none"><span class="ms-title">Mount turning</span><span class="ms-az" id="ms-az">Azimuth -</span><button class="btn btn-danger btn-sm" onclick="mountStop()">Stop</button></div>
 
-<!-- Dashboard -->
-<div class="page active" id="page-dashboard">
-  <div class="stats">
-    <div class="stat"><div class="stat-label">Packets</div><div class="stat-value" id="stat-total">0</div></div>
-    <div class="stat warn"><div class="stat-label">Nodes</div><div class="stat-value" id="stat-nodes">0</div></div>
-    <div class="stat info"><div class="stat-label">RSSI</div><div class="stat-value" id="stat-rssi">-</div></div>
-    <div class="stat dim"><div class="stat-label">SNR</div><div class="stat-value" id="stat-snr">-</div></div>
-    <div class="stat warn stat-link" onclick="showPage('antenna')" title="Antenna bearing - tap for controls"><div class="stat-label">Antenna</div><div class="stat-value" id="stat-ant">-</div></div>
-  </div>
-  <div class="radar-wrap">
-    <div class="radar-label" id="radar-label">Node map - waiting for data...</div>
-    <svg id="radar-svg" viewBox="0 0 380 220" xmlns="http://www.w3.org/2000/svg"></svg>
-    <div class="radar-hint" id="radar-hint">scroll to zoom, drag to pan</div>
-  </div>
-  <div class="scroll-area">
-    <div class="nodes-grid" id="nodes-grid"><div class="empty-state">Waiting for nodes...</div></div>
-  </div>
-</div>
+<!-- ================= MESSAGES (entrypoint) ================= -->
+<div class="page active" id="page-messages">
+  <div class="msg-layout">
 
-<!-- Map -->
-<div class="page" id="page-map">
-  <div id="tracker-bar"><span class="tracker-bar-label">Trails</span><span id="tracker-list"><span class="tracker-none">no Tracker-named devices seen yet</span></span></div>
-  <div id="sim-bar" class="log-toolbar" style="flex-wrap:wrap">
-    <label class="tracker-chip"><input type="checkbox" id="sim-toggle" checked>Public repeaters &amp; simulated links</label>
-    <select id="sim-pick" class="config-select" onchange="simPickShow()" style="max-width:300px"><option value="">Base stations...</option></select>
-    <button class="btn btn-send btn-sm" onclick="simPickSteer()">Point antenna</button>
-    <span class="send-status" id="sim-info"></span>
-  </div>
-  <div id="leaflet-map"></div>
+    <aside class="msg-rail" id="conv-rail">
+      <div class="rail-head">Channels</div>
+      <div id="conv-channels"></div>
+      <div class="rail-head">Direct</div>
+      <div id="conv-dms"><div class="rail-empty">No direct messages yet</div></div>
+    </aside>
 
-</div>
-
-<!-- Neighbours -->
-<div class="page" id="page-neighbors">
-  <div class="log-toolbar" style="flex-wrap:wrap">
-    <button class="btn btn-send btn-sm" id="nb-btn" onclick="discoverNeighbors()">Discover</button>
-    <button class="btn btn-send btn-sm" id="nbt-btn" onclick="nbSync()">Update from public database</button><span class="send-status" id="nbt-status"></span>
-    <label class="tracker-chip"><input type="checkbox" class="nb-type" value="repeater" checked>Repeaters</label>
-    <label class="tracker-chip"><input type="checkbox" class="nb-type" value="room" checked>Rooms</label>
-    <label class="tracker-chip"><input type="checkbox" class="nb-type" value="sensor" checked>Sensors</label>
-    <label class="tracker-chip"><input type="checkbox" class="nb-type" value="client" checked>Clients</label>
-    <span class="send-status" id="nb-status"></span>
-    <span class="badge" id="nb-count">0 found</span>
-  </div>
-  <div class="scroll-area">
-    <div id="nb-results"></div>
-    <div class="config-section" style="margin:1rem" id="sw-card">
-      <div class="config-title">Antenna sweep &mdash; signal vs bearing</div>
-      <div class="duty-note">The table below only holds the <i>last advert</i> each repeater sent, so it does not change when you turn the antenna. A sweep turns the antenna through a span, sends one zero-hop Discover at each stop and logs the SNR/RSSI that comes back. It returns to its starting bearing afterwards.</div>
-      <div class="config-actions">
-        <label class="tracker-chip">Span &plusmn;<select id="sw-span" class="config-num" style="min-width:70px"><option>45</option><option selected>90</option><option>135</option><option>180</option></select>&deg;</label>
-        <label class="tracker-chip">Step<select id="sw-step" class="config-num" style="min-width:70px"><option>15</option><option selected>30</option><option>45</option><option>60</option></select>&deg;</label>
-        <button class="btn btn-send btn-sm" id="sw-start" onclick="sweepStart()">Start sweep</button>
-        <button class="btn btn-danger btn-sm" id="sw-stop" onclick="sweepStop()" disabled>Stop</button>
-        <span class="send-status" id="sw-status"></span>
+    <section class="msg-main">
+      <div class="thread-head">
+        <span class="thread-title" id="thread-title">[0] public</span>
+        <span class="thread-sub" id="thread-sub"></span>
       </div>
-      <div id="sw-results"></div>
-    </div>
-    <div class="config-section" style="margin:1rem" id="nbt-card">
-      <div class="config-title">Neighbour table</div>
-      <div class="duty-note">Repeaters near ours, kept across reboots. <span class="nbt-muted">Muted</span> = listed from the public database, never heard. <span class="nbt-live">Green</span> = announcement heard or discovered; the age is that of the data. Faded SNR/RSSI are over 30 min old; <span class="nb-az">@110&deg;</span> is the antenna bearing when it was measured.</div>
-      <div id="nbt-results"><div class="empty-state">Loading...</div></div>
-    </div>
+      <div class="chat-messages" id="thread-body"><div class="empty-state">No messages yet</div></div>
+      <div class="compose">
+        <input class="compose-input" type="text" id="thread-input" placeholder="Message the public channel..." maxlength="220"
+               oninput="threadCount()" onkeydown="if(event.key==='Enter')sendThread()" />
+        <span class="compose-count" id="thread-count">0/220</span>
+        <button class="btn btn-send" onclick="sendThread()">Send</button>
+        <span class="send-status" id="thread-status"></span>
+      </div>
+    </section>
+
+    <aside class="msg-rail msg-ctx">
+      <div class="rail-head">Radio context</div>
+      <div class="ctx-ant" onclick="showPage('aim')" title="Antenna bearing - tap for controls">
+        <svg viewBox="-50 -50 100 100" class="ctx-dial" aria-hidden="true">
+          <circle r="46" fill="none" stroke="var(--border)" stroke-width="4"/>
+          <g id="ctx-needle" style="transition:transform .6s ease"><path d="M0-40L7 4H-7Z" fill="var(--accent)"/></g>
+        </svg>
+        <div>
+          <div class="ctx-az" id="stat-ant">-</div>
+          <div class="ctx-ant-sub" id="ctx-ant-sub">antenna</div>
+        </div>
+      </div>
+      <div class="ctx-tiles">
+        <div class="ctx-tile"><div class="ctx-label">Nodes</div><div class="ctx-val" id="stat-nodes">0</div></div>
+        <div class="ctx-tile"><div class="ctx-label">Best SNR</div><div class="ctx-val" id="stat-snr">-</div></div>
+        <div class="ctx-tile"><div class="ctx-label">Packets</div><div class="ctx-val" id="stat-total">0</div></div>
+        <div class="ctx-tile"><div class="ctx-label">Last RSSI</div><div class="ctx-val" id="stat-rssi">-</div></div>
+      </div>
+      <div class="rail-head">Heard recently</div>
+      <div id="ctx-heard"><div class="rail-empty">Waiting for traffic...</div></div>
+    </aside>
+
   </div>
 </div>
 
-<!-- Antenna: live control first, set-up folded away -->
-<div class="page" id="page-antenna">
-  <div class="scroll-area"><div class="config-page antenna-page">
+<!-- ================= AIM ================= -->
+<div class="page" id="page-aim">
+  <div class="scroll-area"><div class="aim-page">
 
     <div class="config-section hero" id="rot-card">
       <div class="hero-top">
@@ -137,7 +123,6 @@
       <div class="hero-label">Go to bearing (&deg; true)</div>
       <div class="hero-row"><input id="rot-goto" type="number" inputmode="decimal" min="0" max="360" step="0.1" placeholder="e.g. 245" class="config-num">
         <button class="btn btn-send rot-act" onclick="rotGoto()">Go</button></div>
-      <div class="config-hint">Or pick a base station on the <a href="#map" onclick="showPage('map');return false">Map</a> tab and press <b>Point antenna</b>.</div>
 
       <div class="hero-label">Calibrate: the antenna physically points at (&deg; true)</div>
       <div class="hero-row"><input id="rot-cal" type="number" inputmode="decimal" min="0" max="360" step="0.1" placeholder="e.g. 110" class="config-num">
@@ -149,12 +134,67 @@
       <div class="config-hint" id="rot-note"></div>
     </div>
 
-    <details class="fold" id="fold-aim"><summary>Antenna &amp; aim <span class="fold-hint">type, gain, beamwidth, map overlay</span></summary>
+    <div class="config-section" id="aim-map-card">
+      <div class="config-title">Map &mdash; pick a target</div>
+      <div id="tracker-bar"><span class="tracker-bar-label">Trails</span><span id="tracker-list"><span class="tracker-none">no Tracker-named devices seen yet</span></span></div>
+      <div id="sim-bar" class="log-toolbar" style="flex-wrap:wrap">
+        <label class="tracker-chip"><input type="checkbox" id="sim-toggle" checked>Public repeaters &amp; simulated links</label>
+        <select id="sim-pick" class="config-select" onchange="simPickShow()" style="max-width:300px"><option value="">Base stations...</option></select>
+        <button class="btn btn-send btn-sm" onclick="simPickSteer()">Point antenna</button>
+        <span class="send-status" id="sim-info"></span>
+      </div>
+      <div id="leaflet-map"></div>
+    </div>
+
+    <div class="config-section" id="nbt-card">
+      <div class="config-title">Neighbours</div>
+      <div class="log-toolbar" style="flex-wrap:wrap">
+        <button class="btn btn-send btn-sm" id="nb-btn" onclick="discoverNeighbors()">Discover</button>
+        <button class="btn btn-send btn-sm" id="nbt-btn" onclick="nbSync()">Update from public database</button><span class="send-status" id="nbt-status"></span>
+        <label class="tracker-chip"><input type="checkbox" class="nb-type" value="repeater" checked>Repeaters</label>
+        <label class="tracker-chip"><input type="checkbox" class="nb-type" value="room" checked>Rooms</label>
+        <label class="tracker-chip"><input type="checkbox" class="nb-type" value="sensor" checked>Sensors</label>
+        <label class="tracker-chip"><input type="checkbox" class="nb-type" value="client" checked>Clients</label>
+        <span class="send-status" id="nb-status"></span>
+        <span class="badge" id="nb-count">0 found</span>
+      </div>
+      <div id="nb-results"></div>
+      <div class="duty-note">Repeaters near ours, kept across reboots. <span class="nbt-muted">Muted</span> = listed from the public database, never heard. <span class="nbt-live">Green</span> = announcement heard or discovered; the age is that of the data. Faded SNR/RSSI are over 30 min old; <span class="nb-az">@110&deg;</span> is the antenna bearing when it was measured.</div>
+      <div id="nbt-results"><div class="empty-state">Loading...</div></div>
+    </div>
+
+    <div class="config-section" id="best-card">
+      <div class="config-title">Best bearing</div>
+      <div class="duty-note">Two ways to answer the same question. The <b>planner</b> works it out from the terrain without transmitting &mdash; which public repeaters this node can see over the ground (4/3-earth, Fresnel, 90 m elevation data, assumed mast heights), and which azimuth reaches the most. Buildings and trees are not modelled. A <b>sweep</b> measures it instead: it turns the antenna through a span, sends one zero-hop Discover at each stop, logs the SNR/RSSI that comes back, then returns to its starting bearing.</div>
+      <div class="config-actions"><button class="btn btn-send" id="plan-btn" onclick="planRun()">Analyse terrain</button>
+        <button class="btn btn-share" onclick="aimAt('heard')">Aim at heard neighbours</button>
+        <button class="btn" onclick="aimAt('best')">Use planner best</button>
+        <span class="send-status" id="plan-status"></span></div>
+      <div id="aim-result" class="duty-note"></div>
+      <div id="plan-results"></div>
+      <div class="tm-chart"><canvas id="plan-chart"></canvas></div>
+      <div class="config-actions sweep-row">
+        <label class="tracker-chip">Span &plusmn;<select id="sw-span" class="config-num" style="min-width:70px"><option>45</option><option selected>90</option><option>135</option><option>180</option></select>&deg;</label>
+        <label class="tracker-chip">Step<select id="sw-step" class="config-num" style="min-width:70px"><option>15</option><option selected>30</option><option>45</option><option>60</option></select>&deg;</label>
+        <button class="btn btn-send btn-sm" id="sw-start" onclick="sweepStart()">Start sweep</button>
+        <button class="btn btn-danger btn-sm" id="sw-stop" onclick="sweepStop()" disabled>Stop</button>
+        <span class="send-status" id="sw-status"></span>
+      </div>
+      <div id="sw-results"></div>
+    </div>
+
+  </div></div>
+</div>
+
+<!-- ================= SET UP ================= -->
+<div class="page" id="page-setup">
+  <div class="scroll-area"><div class="config-page">
+
     <div class="config-section" id="ant-card">
-      <div class="config-title">Antenna (our repeater)</div>
+      <div class="config-title">Our antenna</div>
       <div class="config-hint" id="ant-src"></div>
       <div class="config-row"><span class="config-label">Directional<div class="config-hint">Untick for an omni antenna</div></span><input id="ant-dir" type="checkbox" checked onchange="antGhost()"></div>
-      <div class="config-row"><span class="config-label">Common 868 MHz antennas<div class="config-hint">Fills the fields below with typical values and shows a ghost of its pattern on the Map tab, at the aim bearing. Nothing changes until you press Save.</div></span>
+      <div class="config-row"><span class="config-label">Common 868 MHz antennas<div class="config-hint">Fills the fields below with typical values and shows a ghost of its pattern on the Aim map, at the aim bearing. Nothing changes until you press Save.</div></span>
         <select id="ant-preset" class="config-num" onchange="antPreset()"></select></div>
       <div class="config-row"><span class="config-label">0 dBi reference circle<div class="config-hint">The scale for every antenna ghost and the saved beam: reach = this radius &times; 10^(dBi/20), so +6 dBi doubles it. Updates live.</div></span>
         <span><label><input id="ref-show" type="checkbox" onchange="refChange()"> show</label>&nbsp;
@@ -164,45 +204,21 @@
       <div class="config-row"><span class="config-label">Gain (dBi)</span><input id="ant-gain" oninput="antGhost()" type="number" min="-10" max="30" step="0.1" class="config-num"></div>
       <div class="config-row"><span class="config-label">Front-to-back (dB)</span><input id="ant-fb" oninput="antGhost()" type="number" min="0" max="60" step="1" class="config-num"></div>
       <div class="config-row"><span class="config-label">Beamwidth (&deg;, &minus;3 dB)<div class="config-hint">Azimuth half-power width. Leave blank to derive it from front-to-back (Moxon-style wide lobe)</div></span><input id="ant-hpbw" oninput="antGhost()" type="number" min="10" max="270" step="1" class="config-num"></div>
-      <div class="config-actions"><button class="btn btn-send" onclick="antSave()">Save antenna</button><button class="btn" onclick="aimAt('reset')">Reset to config.py</button><span class="send-status" id="ant-status"></span></div>
+      <div class="config-actions"><button class="btn btn-send" onclick="antSave()">Save antenna</button><button class="btn" onclick="aimAt('reset')">Reset to defaults</button><span class="send-status" id="ant-status"></span></div>
     </div>
-    </details>
 
-    <details class="fold" id="fold-plan"><summary>Line-of-sight planner <span class="fold-hint">best azimuth over the terrain</span></summary>
-    <div class="config-section" id="plan-card">
-      <div class="config-title">Line of sight &amp; antenna orientation planner</div>
-      <div class="config-hint">Which public repeaters Ironhorse can see over the terrain (4/3-earth, Fresnel, 90 m elevation data, assumed mast heights), and which azimuth for a directional antenna reaches the most. A planning aid &mdash; buildings and trees are not modelled.</div>
-      <div class="config-actions"><button class="btn btn-send" id="plan-btn" onclick="planRun()">Analyse</button>
-        <button class="btn btn-share" onclick="aimAt('heard')">Aim at heard neighbours</button>
-        <button class="btn" onclick="aimAt('best')">Use planner best</button>
-        <span class="send-status" id="plan-status"></span></div>
-      <div id="aim-result" class="duty-note"></div>
-      <div id="plan-results"></div>
-      <div class="tm-chart"><canvas id="plan-chart"></canvas></div>
-    </div>
-    </details>
-
-    <details class="fold" id="fold-steer"><summary>Steering action <span class="fold-hint">what the Steer buttons do</span></summary>
-    <div class="config-section" id="steer-card">
-      <div class="config-title">Antenna steering (director)</div>
-      <div class="config-hint">What the <b>Steer</b> buttons do &mdash; here and in a repeater's map popup, which shows the boresight bearing from this repeater. This only <i>commands</i> a director; the real antenna position is not read back, so confirm it physically.</div>
-      <div class="config-row"><span class="config-label">Action</span><select id="st-action" class="config-num" onchange="steerToggle()" style="width:300px"></select></div>
+    <div class="config-section" id="mount-card">
+      <div class="config-title">Mount &amp; steering</div>
+      <div class="config-hint">Rotates the antenna. Only the azimuth axis is used. The mount forgets its position when powered off: with <b>always on</b> power, point the antenna at a known bearing and press <b>Set current pointing</b> after every power-up; with a <b>Zigbee socket</b> the bridge switches the mount on for each move, re-pairs the position itself (the antenna cannot move while it is off) and switches it off again after the idle delay.</div>
+      <div class="config-row"><span class="config-label">Steering action<div class="config-hint">What <b>Point antenna</b> and the aim buttons actually do</div></span><select id="st-action" class="config-num" onchange="steerToggle()" style="width:300px"></select></div>
       <div id="st-mqtt">
+        <div class="config-hint">For an external antenna director rather than the Sky-Watcher mount.</div>
         <div class="config-row"><span class="config-label">MQTT topic<div class="config-hint">Published on the bridge's MQTT connection. No wildcards.</div></span><input id="st-topic" type="text" class="config-num" maxlength="200" style="width:300px"></div>
         <div class="config-row"><span class="config-label">Payload<div class="config-hint">Placeholders: {azimuth} 123.4, {azimuth_int} 123, {target} repeater name. JSON works, e.g. {"azimuth": {azimuth}}</div></span><input id="st-payload" type="text" class="config-num" maxlength="300" style="width:300px"></div>
         <div class="config-row"><span class="config-label">QoS</span><select id="st-qos" class="config-num" style="width:90px"><option value="0">0</option><option value="1">1 (wait for ack)</option></select></div>
         <div class="config-row"><span class="config-label">Retain</span><input id="st-retain" type="checkbox"></div>
         <div class="config-row"><span class="config-label">Also update modelled aim<div class="config-hint">Move the map beam to the commanded bearing when a command is sent (not used with the Sky-Watcher mount: there the beam follows the real bearing as it turns)</div></span><input id="st-also" type="checkbox" checked></div>
       </div>
-      <div class="config-actions"><button class="btn btn-send" onclick="steerSave()">Save steering settings</button><button class="btn" onclick="steerAimField()">Steer to the Aim field now</button><span class="send-status" id="st-status"></span></div>
-      <div class="config-hint" id="st-info"></div>
-    </div>
-    </details>
-
-    <details class="fold" id="fold-mount"><summary>Mount set-up <span class="fold-hint">connection, power, travel limit</span></summary>
-    <div class="config-section" id="mount-card">
-      <div class="config-title">Sky-Watcher mount (AZ-GTI / AllView)</div>
-      <div class="config-hint">Rotates the antenna when the steering action above is <b>Sky-Watcher</b>. Only the azimuth axis is used. The mount forgets its position when powered off: with <b>always on</b> power, point the antenna at a known bearing and press <b>Set current pointing</b> after every power-up; with a <b>Zigbee socket</b> the bridge switches the mount on for each move, re-pairs the position itself (the antenna cannot move while it is off) and switches it off again after the idle delay.</div>
       <div class="config-row"><span class="config-label">Connection<div class="config-hint">AZ-GTI: WiFi (UDP). AllView: USB-serial adapter in the mount's RJ12 port, handset unplugged</div></span><select id="mt-transport" class="config-num" onchange="mountShow()"><option value="udp">WiFi (UDP)</option><option value="serial">USB serial</option></select></div>
       <div class="config-row" id="mt-row-host"><span class="config-label">Mount IP address<div class="config-hint">Its own hotspot is 192.168.4.1</div></span><input id="mt-host" type="text" class="config-num" maxlength="253" placeholder="192.168.1.60" style="width:160px"></div>
       <div class="config-row" id="mt-row-port"><span class="config-label">UDP port</span><input id="mt-port" type="number" class="config-num" min="1" max="65535" style="width:90px"></div>
@@ -211,31 +227,33 @@
       <div class="config-row mt-zb"><span class="config-label">Socket topic<div class="config-hint">Zigbee2MQTT base topic of the socket, e.g. zigbee2mqtt/mount_socket (no /set)</div></span><input id="mt-ptopic" type="text" class="config-num" maxlength="200" placeholder="zigbee2mqtt/mount_socket" style="width:260px"></div>
       <div class="config-row mt-zb"><span class="config-label">Boot timeout s<div class="config-hint">How long to wait for the mount to answer after power-up</div></span><input id="mt-boot" type="number" class="config-num" min="5" max="120" style="width:90px"></div>
       <div class="config-row mt-zb"><span class="config-label">Switch off after s<div class="config-hint">Idle time after the mount has stopped before the socket is switched off</div></span><input id="mt-idle" type="number" class="config-num" min="10" max="3600" style="width:90px"></div>
-      <div class="config-row"><span class="config-label">Initial pointing bearing &deg;<div class="config-hint">True bearing the antenna points at right now (your Moxon: about 110)</div></span><input id="mt-bearing" type="number" class="config-num" min="0" max="360" step="0.1" style="width:90px"></div>
+      <div class="config-row"><span class="config-label">Initial pointing bearing &deg;<div class="config-hint">True bearing the antenna points at right now</div></span><input id="mt-bearing" type="number" class="config-num" min="0" max="360" step="0.1" style="width:90px"></div>
       <div class="config-row"><span class="config-label">Travel limit &plusmn;&deg;<div class="config-hint">Max turn either side of that bearing, so the coax cannot wind round the mast (180 = one full turn in total)</div></span><input id="mt-travel" type="number" class="config-num" min="30" max="360" style="width:90px"></div>
       <div class="config-row"><span class="config-label">Brake distance &deg;<div class="config-hint">Slow-down before the target; raise it if the antenna overshoots</div></span><input id="mt-brake" type="number" class="config-num" min="0.1" max="30" step="0.1" style="width:90px"></div>
       <div class="config-row"><span class="config-label">Reverse direction<div class="config-hint">Tick if +10&deg; turns the antenna anticlockwise (seen from above)</div></span><input id="mt-invert" type="checkbox"></div>
-      <div class="config-actions"><button class="btn btn-send" onclick="mountSave()">Save</button>
+      <div class="config-actions"><button class="btn btn-send" onclick="mountSave()">Save mount</button>
+        <button class="btn btn-send" onclick="steerSave()">Save steering</button>
         <button class="btn btn-share" onclick="mountCalibrate()">Set current pointing</button>
         <button class="btn" onclick="mountNudge(-10)">&minus;10&deg;</button><button class="btn" onclick="mountNudge(10)">+10&deg;</button>
         <button class="btn" onclick="mountStop()">Stop</button><button class="btn" id="mt-restore" onclick="mountRestore()" style="display:none">Restore last pointing</button><button class="btn" onclick="mountLoad(true)">Refresh</button>
-        <span class="send-status" id="mt-status"></span></div>
+        <span class="send-status" id="mt-status"></span><span class="send-status" id="st-status"></span></div>
       <div class="config-hint" id="mt-info"></div>
+      <div class="config-hint" id="st-info"></div>
     </div>
-    </details>
 
   </div></div>
 </div>
 
-<!-- Link test (was: Test) -->
-<div class="page" id="page-test">
+<!-- ================= DIAGNOSTICS: link test + traceroute ================= -->
+<div class="page" id="page-diag-link">
   <div class="scroll-area"><div class="config-page">
     <div class="warning-box">Test mode transmits. Every request is paced against the duty-cycle limit for <b>both</b> your node and the target, using only a fixed share of the legal limit. Airtime figures are conservative estimates.</div>
-      <div class="test-grid">
+    <div class="test-grid">
+
     <div class="config-section" id="lt-card">
       <div class="config-title">Live link test &mdash; RSSI &amp; noise floor</div>
       <div class="config-row"><span class="config-label">Target<div class="config-hint">Repeater, room server or sensor</div></span><select id="lt-target" class="config-select"></select></div>
-      <div class="config-row"><span class="config-label">Password<div class="config-hint">Guest/admin login, or leave empty to use REPEATER_PASSWORD from config.py. Not stored.</div></span><input id="lt-pass" type="password" class="config-num" autocomplete="new-password"></div>
+      <div class="config-row"><span class="config-label">Password<div class="config-hint">The <i>target</i> repeater's guest/admin login &mdash; a repeater only answers status and neighbour requests once logged in. Leave empty to use REPEATER_PASSWORD from config.py. Not stored.</div></span><input id="lt-pass" type="password" class="config-num" autocomplete="new-password"></div>
       <div class="config-actions">
         <button class="btn btn-send" id="lt-start" onclick="startLinkTest()">Start</button>
         <button class="btn btn-danger" id="lt-stop" onclick="stopLinkTest()" disabled>Stop</button>
@@ -268,12 +286,19 @@
       <div id="tr-results"></div>
       <div class="config-hint" style="margin-top:.4rem">Map colours: SNR &ge; 5 dB green, 0&ndash;5 dB amber, &lt; 0 dB red; dashed grey = hop with no known location.</div>
     </div>
-      </div>
+
+    </div>
   </div></div>
 </div>
 
-<!-- Log -->
-  <div class="subnav"><a data-page="log" onclick="showPage('log')">Packet log</a><a data-page="mqtt" onclick="showPage('mqtt')">MQTT monitor</a><a data-page="apidocs" onclick="showPage('apidocs')">API</a></div>
+<!-- ================= DIAGNOSTICS: nodes ================= -->
+<div class="page" id="page-diag-nodes">
+  <div class="scroll-area">
+    <div class="nodes-grid" id="nodes-grid"><div class="empty-state">Waiting for nodes...</div></div>
+  </div>
+</div>
+
+<!-- ================= DIAGNOSTICS: packet log ================= -->
 <div class="page" id="page-log">
   <div class="log-toolbar">
     <button class="btn btn-sm" id="scroll-lock-btn" onclick="toggleScrollLock()">Pause</button>
@@ -287,7 +312,7 @@
   <div class="scroll-area" id="mqtt-container" style="display:none"></div>
 </div>
 
-<!-- MQTT monitor -->
+<!-- ================= DIAGNOSTICS: MQTT monitor ================= -->
 <div class="page" id="page-mqtt">
   <div class="log-toolbar" style="flex-wrap:wrap">
     <input id="mq-filter" list="mq-suggest" type="text" class="config-num" maxlength="200" style="width:260px" placeholder="meshcore/#">
@@ -302,7 +327,7 @@
   <div class="scroll-area" id="mq-list"><div class="empty-state">Press Subscribe to watch the bridge's MQTT topics.</div></div>
 </div>
 
-<!-- API docs -->
+<!-- ================= DIAGNOSTICS: API ================= -->
 <div class="page" id="page-apidocs">
   <div class="scroll-area">
     <div class="api-docs" id="api-docs-content"></div>

@@ -34,8 +34,8 @@ function loadTargets(){
   showPage = function(name){
     orig(name);
     try { history.replaceState(null, '', '#' + name); } catch (e) {}       // a reload (or a bookmark) reopens the same tab
-    if (name === 'test' || name === 'neighbors') loadTargets();
-    if (name === 'antenna') mountLoad(true);
+    if (name === 'diag-link' || name === 'aim') loadTargets();
+    if (name === 'aim') mountLoad(true);
   };
 })();
 
@@ -143,7 +143,7 @@ nbtLoad();
 setInterval(() => nbtRender(), 30000);        // keep the ages moving
 
 function jumpToTest(id){
-  showPage('test');
+  showPage('diag-link');
   setTimeout(() => {
     const sel = document.getElementById('lt-target'); if (sel && Array.from(sel.options).some(o => o.value === id)) sel.value = id;
     const tr = document.getElementById('tr-target'); if (tr) tr.value = id;
@@ -338,7 +338,7 @@ function drawTrace(d, jump){
 
 function showTraceOnMap(){
   if (!lastTrace) return;
-  showPage('map');
+  showPage('aim');
   setTimeout(() => {
     if (!traceLayer) drawTrace(lastTrace, false);
     const b = lastTrace._bounds || [];
@@ -355,12 +355,21 @@ fetch('/api/test/status').then(r => r.json()).then(s => {
   }
 }).catch(() => {});
 
-// Deep links (/#antenna, /#test, /#neighbors, /#map, /#log, ...) so other pages - e.g. the Home
+// Deep links (/#aim, /#messages, /#log, ...) so other pages - e.g. the Home
 // Assistant dashboard iframes - can open the bridge straight on a tab.
+// The aliases keep links made before the Dec 2026 restructure working: the map,
+// antenna, steering and neighbour pages all became the one Aim tab, and the
+// link test moved behind the Diagnostics drawer.
+const PAGE_ALIAS = {
+  dashboard: 'messages', chat: 'messages', 'ch-0': 'messages',
+  map: 'aim', antenna: 'aim', steer: 'aim', neighbors: 'aim', neighbours: 'aim',
+  test: 'diag-link', run: 'diag-link', nodes: 'diag-nodes'
+};
 (function deepLinks(){
   const go = () => {
     let p = (location.hash || '').replace('#', '');
-    p = {steer: 'antenna', aim: 'antenna', run: 'test', system: sysPage()}[p] || p;      // old / grouped names
+    if (p === 'system') p = (typeof diagPage === 'function') ? diagPage() : 'diag-link';
+    p = PAGE_ALIAS[p] || p;
     if (p && document.getElementById('page-' + p)) showPage(p);
   };
   window.addEventListener('hashchange', go);
@@ -484,10 +493,10 @@ function loadSim(){
   if (typeof orig === 'function') window.showPage = function(name){
     const r = orig.apply(this, arguments);
     if (simTimer){ clearInterval(simTimer); simTimer = null; }
-    if (name === 'map'){ setTimeout(loadSim, 400); simTimer = setInterval(loadSim, 20000); }
+    if (name === 'aim'){ setTimeout(loadSim, 400); simTimer = setInterval(loadSim, 20000); }
     return r;
   };
-  if (location.hash === '#map') setTimeout(loadSim, 1500);
+  if (location.hash === '#aim') setTimeout(loadSim, 1500);
 })();
 
 // ---- Site planner: line of sight + best antenna orientation ----------------------------
@@ -845,7 +854,7 @@ function rotFill(d){
   document.querySelectorAll('#rot-card .rot-act').forEach(b => b.disabled = !can);
   document.querySelectorAll('#rot-card .rot-cal').forEach(b => b.disabled = !m.configured || !!d.moving);
   $('rot-restore').style.display = d.power_cycled ? '' : 'none';
-  $('rot-note').textContent = !m.configured ? 'Open "Mount set-up" below and enter the connection, then Save.'
+  $('rot-note').textContent = !m.configured ? 'Go to Set up → Mount & steering, enter the connection, then Save.'
     : d.power_cycled ? 'The mount lost its position. If the antenna has not been moved, press Restore last pointing; otherwise set the pointing below.'
     : !d.calibrated && d.reachable ? 'Type the bearing the antenna points at now and press Set pointing before turning it.'
     : d.moving ? 'Turning - controls unlock when it has stopped. STOP is always available.'
@@ -858,6 +867,14 @@ function mountChip(d){
   txt.textContent = 'Mount ' + b + m.chip;
   dot.className = 'dot ' + (m.cls === 'good' ? '' : m.cls === 'warn-text' ? 'warn' : m.cls === 'bad' ? 'offline' : 'idle');
   const st = $('stat-ant'); if (st) st.textContent = d.bearing != null ? d.bearing.toFixed(0) + '°' : '-';
+  // Messages page context rail + the Aim tab's own bearing, so the antenna is
+  // readable without leaving the conversation.
+  const nd = $('ctx-needle');
+  if (nd && d.bearing != null) nd.setAttribute('transform', 'rotate(' + d.bearing.toFixed(1) + ')');
+  const sub = $('ctx-ant-sub');
+  if (sub) sub.textContent = (d.antenna && d.antenna.type ? d.antenna.type + ' · ' : '') + (m.chip || 'antenna');
+  const nav = $('nav-ant');
+  if (nav) nav.textContent = d.bearing != null ? d.bearing.toFixed(0) + '°' : '';
 }
 function rotNum(id){ const v = parseFloat(document.getElementById(id).value); return isNaN(v) ? null : v; }
 function rotTurn(deg){ return mountCall('/api/mount/nudge', {delta: deg}); }

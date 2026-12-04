@@ -2,10 +2,21 @@ const socket = io();
 let totalPackets = 0;
 const nodes = {};
 let channelMap = {};
-let activePage = 'dashboard';
-const unread = {};
-const chatMessages = {};
+let activePage = 'messages';
 let localNodeId = null;
+
+// ---- conversations ----------------------------------------------------------
+// A thread is either a channel ('ch:<index>') or a direct exchange with one
+// contact ('dm:<node id>'). Mirrors bridge/state.py thread_id().
+const threads = {};
+let activeThread = 'ch:0';
+
+function setText(id, v){ const e = document.getElementById(id); if (e) e.textContent = v; }
+function threadIdOf(entry){
+  if (entry.peer) return 'dm:' + entry.peer;
+  const ch = entry.channel;
+  return 'ch:' + (ch === null || ch === undefined ? 0 : parseInt(ch));
+}
 let notificationsEnabled = false;
 let logPaused = false;
 const logBuffer = [];
@@ -64,21 +75,27 @@ socket.on('status',(data)=>{
 });
 socket.on('packet',(data)=>{
   totalPackets++;
-  document.getElementById('stat-total').textContent=totalPackets;
-  document.getElementById('log-count').textContent=totalPackets;
-  document.getElementById('log-count2').textContent=totalPackets+' packets';
-  if(data.rxRssi) document.getElementById('stat-rssi').textContent=data.rxRssi;
-  if(data.rxSnr)  document.getElementById('stat-snr').textContent=parseFloat(data.rxSnr).toFixed(1);
+  setText('stat-total',totalPackets);
+  setText('log-count2',totalPackets+' packets');
+  if(data.rxRssi) setText('stat-rssi',data.rxRssi);
   updateNodes(data);appendLog(data);allLogEntries.push(data);
   if(data.decoded&&data.decoded.portnum==='TEXT_MESSAGE_APP'&&data.decoded.text){
-    const chIdx=data.channel!==undefined?parseInt(data.channel):0;
     const from=data.fromId||String(data.from||'?');const text=data.decoded.text;
-    const entry={ts:data.rxTime?parseInt(data.rxTime)*1000:Date.now(),from,text,channel:chIdx,sent:false};
-    addChatMessage(chIdx,entry);
-    if(activePage!=='ch-'+chIdx){markUnread(chIdx);const chName=channelMap[chIdx]?channelMap[chIdx].name||('ch'+chIdx):'ch'+chIdx;const nodeName=(nodes[from]&&(aliases[from]||nodes[from].name))||from;pushNotif(nodeName+' ['+chName+']',text);}
+    const entry={ts:data.rxTime?parseInt(data.rxTime)*1000:Date.now(),from,text,
+                 channel:data.channel,peer:data.peer,sent:false};
+    const tid=addMessage(entry);
+    if(activeThread!==tid||activePage!=='messages'){
+      markUnread(tid);
+      const nodeName=(nodes[from]&&(aliases[from]||nodes[from].name))||from;
+      pushNotif(nodeName+' · '+threadLabel(tid),text);
+    }
   }
 });
-socket.on('channels',(data)=>{channelMap={};data.forEach(ch=>{channelMap[ch.index]=ch;});buildChannelPages(data);});
+socket.on('channels',(data)=>{
+  channelMap={};
+  data.forEach(ch=>{channelMap[ch.index]=ch;ensureThread('ch:'+ch.index);});
+  renderRail();
+});
 socket.on('local_node',(data)=>{localNodeId=data.id;});
 socket.on('aliases',(data)=>{Object.assign(aliases,data);renderNodes();});
 socket.on('node_link',(d)=>{
@@ -103,22 +120,25 @@ socket.on('nodedb_flushed',()=>{
   renderNodes();
 });
 
-const SYSTEM_PAGES=['log','mqtt','apidocs'];                  // grouped under one "System" tab
-function sysPage(){let p=null;try{p=localStorage.getItem('sysPage');}catch(e){}return SYSTEM_PAGES.includes(p)?p:'log';}
+// Messages / Aim / Set up, plus a Diagnostics drawer holding the rest.
+const DIAG_PAGES=['diag-link','diag-nodes','log','mqtt','apidocs'];
+function diagPage(){let p=null;try{p=localStorage.getItem('diagPage');}catch(e){}return DIAG_PAGES.includes(p)?p:'diag-link';}
 function showPage(name){
   activePage=name;
-  const tab=SYSTEM_PAGES.includes(name)?'system':name;
-  if(tab==='system'){try{localStorage.setItem('sysPage',name);}catch(e){}}
+  const inDiag=DIAG_PAGES.includes(name);
+  const tab=inDiag?'diag':name;
+  if(inDiag){try{localStorage.setItem('diagPage',name);}catch(e){}}
   document.querySelectorAll('.nav-tab').forEach(t=>t.classList.toggle('active',t.dataset.page===tab));
   document.querySelectorAll('.subnav a').forEach(t=>t.classList.toggle('active',t.dataset.page===name));
+  const dn=document.getElementById('diag-nav');if(dn) dn.style.display=inDiag?'':'none';
   document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
   const page=document.getElementById('page-'+name);if(page) page.classList.add('active');
-  const m=name.match(/^ch-(\d+)$/);if(m){clearUnread(parseInt(m[1]));scrollChat(parseInt(m[1]));}
-  if(name!=='map'&&mapTimer){clearInterval(mapTimer);mapTimer=null;}
+  if(name==='messages'){clearUnread(activeThread);scrollThread();}
+  if(name!=='aim'&&mapTimer){clearInterval(mapTimer);mapTimer=null;}
   if(name!=='log'&&mqttTimer){clearInterval(mqttTimer);mqttTimer=null;}
   if(name==='log'&&mqttView){loadMqttInfo();if(mqttTimer)clearInterval(mqttTimer);mqttTimer=setInterval(loadMqttInfo,5000);}
   if(name==='apidocs') renderApiDocs();
-  if(name==='map') showMap();
+  if(name==='aim') showMap();
 }
 
 // ---- Map (Leaflet) ----
@@ -269,59 +289,136 @@ function showMap(){
   },120);
 }
 
-// ---- Channel pages ----
-function buildChannelPages(channels){
-  document.querySelectorAll('.nav-tab[data-page^="ch-"]').forEach(t=>t.remove());
-  document.querySelectorAll('.page[id^="page-ch-"]').forEach(p=>p.remove());
-  const nav=document.getElementById('main-nav');
-  channels.forEach(ch=>{
-    const pid='ch-'+ch.index;const label='['+ch.index+'] '+(ch.name||'unnamed');
-    const tab=document.createElement('div');tab.className='nav-tab';tab.dataset.page=pid;tab.onclick=()=>showPage(pid);
-    tab.innerHTML=label+'<span class="pip" id="pip-'+ch.index+'"></span>';nav.insertBefore(tab,nav.querySelector('[data-page="log"]'));
-    const page=document.createElement('div');page.className='page';page.id='page-'+pid;
-    page.innerHTML='<div class="chat-wrap">'
-      +'<div class="chat-header"><span>'+label+'</span><span class="badge">'+(ch.role||'SECONDARY')+'</span></div>'
-      +'<div class="chat-messages" id="chat-'+ch.index+'"><div class="empty-state">No messages yet</div></div>'
-      +'<div class="compose"><input class="compose-input" type="text" id="input-'+ch.index+'" placeholder="Message on '+label+'..." maxlength="220" onkeydown="if(event.key===\'Enter\')sendMessage('+ch.index+')" />'
-      +'<button class="btn btn-send" onclick="sendMessage('+ch.index+')">Send</button>'
-      +'<span class="send-status" id="status-'+ch.index+'"></span></div></div>';
-    document.body.appendChild(page);if(!chatMessages[ch.index]) chatMessages[ch.index]=[];
-  });
-  loadHistory();
+// ---- Conversations: one channel thread per channel, one DM thread per contact ----
+function ensureThread(tid){
+  if(!threads[tid]) threads[tid]={id:tid,msgs:[],unread:0,lastTs:0};
+  return threads[tid];
+}
+function threadLabel(tid){
+  if(tid.startsWith('dm:')){
+    const id=tid.slice(3);
+    return aliases[id]||(nodes[id]&&nodes[id].name)||id;
+  }
+  const idx=parseInt(tid.slice(3));
+  const ch=channelMap[idx];
+  return '['+idx+'] '+((ch&&ch.name)||'channel');
 }
 
-function addChatMessage(chIdx,entry,noScroll){
-  if(!chatMessages[chIdx]) chatMessages[chIdx]=[];chatMessages[chIdx].push(entry);
-  const container=document.getElementById('chat-'+chIdx);if(!container) return;
-  container.querySelectorAll('.empty-state').forEach(e=>e.remove());
-  const isSent=entry.sent||(localNodeId&&entry.from===localNodeId);
-  const t=new Date(entry.ts).toLocaleTimeString('en-GB',{hour12:false,hour:'2-digit',minute:'2-digit'});
-  const div=document.createElement('div');div.className='msg '+(isSent?'sent':'recv');
-  div.innerHTML='<div class="msg-bubble">'+escHtml(entry.text)+'</div>'
-    +'<div class="msg-meta">'+(isSent?'<span class="msg-sent-label">you</span>':'<span class="msg-from">'+entry.from+'</span>')+'<span>'+t+'</span></div>';
-  container.appendChild(div);if(!noScroll) scrollChat(chIdx);
+function addMessage(entry,quiet){
+  const tid=threadIdOf(entry);
+  const t=ensureThread(tid);
+  t.msgs.push(entry);
+  if(entry.ts>t.lastTs) t.lastTs=entry.ts;
+  if(!quiet){
+    if(tid===activeThread) renderThread();
+    renderRail();
+  }
+  return tid;
 }
 
-function scrollChat(idx){const c=document.getElementById('chat-'+idx);if(c)setTimeout(()=>{c.scrollTop=c.scrollHeight;},50);}
-function markUnread(idx){if(!unread[idx])unread[idx]=0;unread[idx]++;const pip=document.getElementById('pip-'+idx);if(pip)pip.classList.add('show');const tab=document.querySelector('[data-page="ch-'+idx+'"]');if(tab)tab.style.color='var(--warn)';}
-function clearUnread(idx){unread[idx]=0;const pip=document.getElementById('pip-'+idx);if(pip)pip.classList.remove('show');const tab=document.querySelector('[data-page="ch-'+idx+'"]');if(tab)tab.style.color='';}
+function markUnread(tid){
+  const t=ensureThread(tid);t.unread++;
+  const pip=document.getElementById('pip-msg');if(pip) pip.classList.add('show');
+  renderRail();
+}
+function clearUnread(tid){
+  const t=threads[tid];if(t) t.unread=0;
+  if(!Object.values(threads).some(x=>x.unread>0)){
+    const pip=document.getElementById('pip-msg');if(pip) pip.classList.remove('show');
+  }
+  renderRail();
+}
 
-function sendMessage(chIdx){
-  const input=document.getElementById('input-'+chIdx);const text=input.value.trim();
-  if(!text){setStatus('status-'+chIdx,'Empty','err');return;}
-  setStatus('status-'+chIdx,'...','');
-  fetch('/api/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,channel:chIdx})})
+function convRow(tid){
+  const t=threads[tid];
+  const last=t.msgs.length?t.msgs[t.msgs.length-1]:null;
+  const prev=last?(last.sent?'you: ':(last.from?last.from+': ':''))+last.text:'';
+  const age=t.lastTs?ageLabel(t.lastTs).replace(' ago',''):'';
+  return '<div class="conv'+(tid===activeThread?' on':'')+'" onclick="selectThread('+JSON.stringify(tid).replace(/"/g,'&quot;')+')">'
+    +'<div class="conv-top"><span class="conv-name">'+escHtml(threadLabel(tid))+'</span>'
+    +(t.unread?'<span class="conv-pip">'+t.unread+'</span>':'<span class="conv-age">'+escHtml(age)+'</span>')+'</div>'
+    +(prev?'<div class="conv-prev">'+escHtml(prev)+'</div>':'')
+    +'</div>';
+}
+
+function renderRail(){
+  const chEl=document.getElementById('conv-channels');
+  const dmEl=document.getElementById('conv-dms');
+  if(!chEl||!dmEl) return;
+  const ids=Object.keys(threads);
+  const chIds=ids.filter(i=>i.startsWith('ch:')).sort((a,b)=>parseInt(a.slice(3))-parseInt(b.slice(3)));
+  const dmIds=ids.filter(i=>i.startsWith('dm:')).sort((a,b)=>threads[b].lastTs-threads[a].lastTs);
+  chEl.innerHTML=chIds.length?chIds.map(convRow).join(''):'<div class="rail-empty">No channels yet</div>';
+  dmEl.innerHTML=dmIds.length?dmIds.map(convRow).join(''):'<div class="rail-empty">No direct messages yet</div>';
+}
+
+function renderThread(){
+  const body=document.getElementById('thread-body');if(!body) return;
+  const t=threads[activeThread];
+  const isDm=activeThread.startsWith('dm:');
+  setText('thread-title',threadLabel(activeThread));
+  setText('thread-sub',isDm?'direct — encrypted to this contact':'public channel — anyone on these radio settings can read it');
+  const input=document.getElementById('thread-input');
+  if(input) input.placeholder='Message '+threadLabel(activeThread)+'...';
+  if(!t||!t.msgs.length){body.innerHTML='<div class="empty-state">No messages yet</div>';return;}
+  body.innerHTML=t.msgs.map(entry=>{
+    const sent=entry.sent||(localNodeId&&entry.from===localNodeId);
+    const clock=new Date(entry.ts).toLocaleTimeString('en-GB',{hour12:false,hour:'2-digit',minute:'2-digit'});
+    const snr=entry.snr!=null?' · SNR '+entry.snr+' dB':'';
+    return '<div class="msg '+(sent?'sent':'recv')+'">'
+      +'<div class="msg-bubble">'+escHtml(entry.text)+'</div>'
+      +'<div class="msg-meta">'+(sent?'<span class="msg-sent-label">you</span>':'<span class="msg-from">'+escHtml(entry.from||'?')+'</span>')
+      +'<span>'+clock+escHtml(snr)+'</span></div></div>';
+  }).join('');
+  scrollThread();
+}
+
+function selectThread(tid){
+  activeThread=tid;ensureThread(tid);clearUnread(tid);
+  renderThread();renderRail();
+}
+function scrollThread(){const c=document.getElementById('thread-body');if(c)setTimeout(()=>{c.scrollTop=c.scrollHeight;},50);}
+function threadCount(){
+  const i=document.getElementById('thread-input');if(!i) return;
+  setText('thread-count',i.value.length+'/220');
+}
+
+function sendThread(){
+  const input=document.getElementById('thread-input');const text=input.value.trim();
+  if(!text){setStatus('thread-status','Empty','err');return;}
+  const isDm=activeThread.startsWith('dm:');
+  const body=isDm?{text,to:activeThread.slice(3)}:{text,channel:parseInt(activeThread.slice(3))};
+  setStatus('thread-status','...','');
+  fetch('/api/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
     .then(r=>r.json()).then(d=>{
-      if(d.ok){input.value='';setStatus('status-'+chIdx,'Sent','ok');addChatMessage(chIdx,{ts:Date.now(),from:'[me]',text,channel:chIdx,sent:true});}
-      else setStatus('status-'+chIdx,'Err','err');
-    }).catch(()=>setStatus('status-'+chIdx,'Err','err'));
+      if(!d.ok){setStatus('thread-status',d.error||'Err','err');return;}
+      input.value='';threadCount();setStatus('thread-status','Sent','ok');
+      addMessage(isDm?{ts:Date.now(),from:'[me]',text,peer:body.to,sent:true}
+                    :{ts:Date.now(),from:'[me]',text,channel:body.channel,sent:true});
+    }).catch(()=>setStatus('thread-status','Err','err'));
 }
 
 function loadHistory(){
   fetch('/api/messages').then(r=>r.json()).then(msgs=>{
-    msgs.forEach(entry=>{const idx=entry.channel||0;if(document.getElementById('chat-'+idx)) addChatMessage(idx,entry,true);});
-    Object.keys(chatMessages).forEach(idx=>scrollChat(parseInt(idx)));
-  });
+    msgs.forEach(entry=>addMessage(entry,true));
+    ensureThread('ch:0');
+    renderRail();renderThread();
+  }).catch(()=>{ensureThread('ch:0');renderRail();renderThread();});
+}
+
+// ---- Messages page: radio-context rail --------------------------------------
+function renderCtx(){
+  const el=document.getElementById('ctx-heard');if(!el) return;
+  const list=Object.values(nodes).filter(n=>n.id!==localNodeId&&n.lastSeenTs)
+    .sort((a,b)=>b.lastSeenTs-a.lastSeenTs).slice(0,8);
+  el.innerHTML=list.length?list.map(n=>{
+    const nm=aliases[n.id]||n.name||n.id;
+    const v=n.snr!=null?n.snr:(n.rssi!=null?n.rssi+' dBm':ageLabel(n.lastSeenTs));
+    return '<div class="ctx-row"><span class="ctx-row-name">'+escHtml(nm)+'</span>'
+      +'<span class="ctx-row-val">'+escHtml(String(v))+'</span></div>';
+  }).join(''):'<div class="rail-empty">Waiting for traffic...</div>';
+  const snrs=Object.values(nodes).map(n=>n.snr!=null?parseFloat(n.snr):null).filter(v=>v!=null&&!isNaN(v));
+  setText('stat-snr',snrs.length?Math.max.apply(null,snrs).toFixed(1):'-');
 }
 
 function saveAlias(nodeId,val){
@@ -442,7 +539,7 @@ function renderNodes(){
       +'</div>';
   }).join('');
   Object.values(nodes).forEach(n=>{const safeid=n.id.replace(/[^a-z0-9]/gi,'_');setTimeout(()=>initSparkline(n.id,'spark-'+safeid),50);});
-  renderRadar();
+  renderCtx();
   if(leafletMap) renderMap();
 }
 
@@ -454,62 +551,6 @@ function haversine(lat1,lon1,lat2,lon2){
   const y=Math.sin((lon2-lon1)*p)*Math.cos(lat2*p);
   const x=Math.cos(lat1*p)*Math.sin(lat2*p)-Math.sin(lat1*p)*Math.cos(lat2*p)*Math.cos((lon2-lon1)*p);
   return {dist,bearing:(Math.atan2(y,x)/p+360)%360};
-}
-
-function renderRadar(){
-  const svg=document.getElementById('radar-svg');const lbl=document.getElementById('radar-label');if(!svg) return;
-  const W=380,H=220,cx=190,cy=110,maxR=95;
-  // '!repeater' is the attached repeater itself (co-located with the PiNode). It has no position, so it was plotted from
-  // its own last RSSI / noise floor as if it were a distant node - misleading, so it is never drawn here.
-  const nodeList=Object.values(nodes).filter(n=>n.id!==localNodeId&&n.id!=='!repeater');
-  if(!nodeList.length){svg.innerHTML='';lbl.textContent='Node map - waiting for remote nodes...';return;}
-  const gpsNodes=nodeList.filter(n=>n.lat&&n.lon);const useGPS=gpsNodes.length>0;
-  let maxDist=1;
-  if(useGPS){gpsNodes.forEach(n=>{const h=haversine(GATEWAY_LAT,GATEWAY_LON,n.lat,n.lon);if(h.dist>maxDist)maxDist=h.dist;});lbl.textContent='Node map - GPS (max '+Math.round(maxDist)+'m)';}
-  else lbl.textContent='Node map - RSSI estimate';
-  function rssiToR(r){const v=Math.max(-130,Math.min(-40,parseInt(r)||-100));return Math.round(((v+40)/(-90))*maxR);}
-  let out='';
-  [0.33,0.66,1].forEach(f=>{
-    const r=Math.round(maxR*f);out+='<circle cx="'+cx+'" cy="'+cy+'" r="'+r+'" fill="none" stroke="#1e2530" stroke-width="1"/>';
-    if(useGPS){const rl=Math.round(maxDist*f);out+='<text x="'+(cx+r+2)+'" y="'+(cy-3)+'" font-size="8" fill="#2d3748" font-family="monospace">'+(rl>=1000?(rl/1000).toFixed(1)+'km':rl+'m')+'</text>';}
-  });
-  if(useGPS){out+='<text x="'+cx+'" y="'+(cy-maxR-6)+'" font-size="9" fill="#2d3748" font-family="monospace" text-anchor="middle">N</text>';out+='<line x1="'+cx+'" y1="'+(cy-maxR)+'" x2="'+cx+'" y2="'+(cy-maxR+8)+'" stroke="#2d3748" stroke-width="1"/>';}
-  out+='<circle cx="'+cx+'" cy="'+cy+'" r="6" fill="#00e5a0"/>';
-  out+='<text x="'+(cx+9)+'" y="'+(cy+4)+'" font-size="9" fill="#00e5a0" font-family="monospace">PiNode</text>';
-  const rssiOnly=nodeList.filter(n=>!n.lat||!n.lon);
-  const angleStep=rssiOnly.length>1?(2*Math.PI)/rssiOnly.length:0;let rssiIdx=0;
-  nodeList.forEach(n=>{
-    const col=n.rssi?(parseInt(n.rssi)>-80?'#00e5a0':parseInt(n.rssi)>-100?'#ff9500':'#ff3b3b'):'#4a5568';
-    const label=aliases[n.id]||n.name||n.id;let nx,ny;
-    if(n.lat&&n.lon){
-      const h=haversine(GATEWAY_LAT,GATEWAY_LON,n.lat,n.lon);
-      const r=Math.max(8,(h.dist/maxDist)*maxR);
-      const angle=(h.bearing-90)*Math.PI/180;
-      nx=cx+r*Math.cos(angle);ny=cy+r*Math.sin(angle);
-      if(n.trail&&n.trail.length>1){
-        for(let i=1;i<n.trail.length;i++){
-          const tp=n.trail[i-1];const tc=n.trail[i];
-          const hp=haversine(GATEWAY_LAT,GATEWAY_LON,tp.lat,tp.lon);const hc=haversine(GATEWAY_LAT,GATEWAY_LON,tc.lat,tc.lon);
-          const rp=Math.max(8,Math.round((hp.dist/maxDist)*maxR));const rc=Math.max(8,Math.round((hc.dist/maxDist)*maxR));
-          const ap=(hp.bearing-90)*Math.PI/180;const ac=(hc.bearing-90)*Math.PI/180;
-          const px=Math.max(10,Math.min(W-10,Math.round(cx+rp*Math.cos(ap))));const py=Math.max(10,Math.min(H-10,Math.round(cy+rp*Math.sin(ap))));
-          const qx=Math.max(10,Math.min(W-10,Math.round(cx+rc*Math.cos(ac))));const qy=Math.max(10,Math.min(H-10,Math.round(cy+rc*Math.sin(ac))));
-          out+='<line x1="'+px+'" y1="'+py+'" x2="'+qx+'" y2="'+qy+'" stroke="'+col+'" stroke-width="1" opacity="'+(i/n.trail.length*0.5).toFixed(2)+'"/>';
-        }
-      }
-    } else {
-      const r=n.rssi?rssiToR(n.rssi):Math.round(maxR*0.6);
-      const angle=angleStep*rssiIdx-Math.PI/2;
-      nx=cx+r*Math.cos(angle);ny=cy+r*Math.sin(angle);rssiIdx++;
-    }
-    nx=+Math.max(10,Math.min(W-10,nx)).toFixed(2);ny=+Math.max(10,Math.min(H-10,ny)).toFixed(2);
-    const lx=nx+(nx>=cx?8:-8);const anchor=nx>=cx?'start':'end';
-    out+='<line x1="'+cx+'" y1="'+cy+'" x2="'+nx+'" y2="'+ny+'" stroke="'+col+'" stroke-width="1" stroke-dasharray="3,3" opacity="0.4"/>';
-    out+='<circle cx="'+nx+'" cy="'+ny+'" r="5" fill="'+col+'" opacity="0.9"/>';
-    out+='<text x="'+lx+'" y="'+(ny-6)+'" font-size="9" fill="#c8d0dc" font-family="monospace" text-anchor="'+anchor+'">'+escHtml(String(label))+'</text>';
-    if(n.rssi) out+='<text x="'+lx+'" y="'+(ny+5)+'" font-size="8" fill="'+col+'" font-family="monospace" text-anchor="'+anchor+'">'+n.rssi+'dBm</text>';
-  });
-  svg.innerHTML=out;
 }
 
 let mqttView=false;
@@ -690,40 +731,9 @@ function loadNodes(){
 }
 
 loadNodes();
-function loadChannels(){fetch('/api/channels').then(r=>r.json()).then(data=>{channelMap={};data.forEach(ch=>{channelMap[ch.index]=ch;});buildChannelPages(data);}).catch(()=>{});}
+function loadChannels(){
+  fetch('/api/channels').then(r=>r.json()).then(data=>{
+    channelMap={};data.forEach(ch=>{channelMap[ch.index]=ch;ensureThread('ch:'+ch.index);});
+  }).catch(()=>{}).then(loadHistory);
+}
 loadChannels();
-
-// ---- Node map: mouse-wheel zoom (at the cursor), drag to pan, double-click to reset ----------------
-// Works on the SVG viewBox, so renderRadar() can keep redrawing the contents without losing the view.
-(function radarZoom(){
-  const svg=document.getElementById('radar-svg'),hint=document.getElementById('radar-hint');if(!svg) return;
-  const W=380,H=220,MAXZ=16;let vb={x:0,y:0,w:W,h:H},drag=null;
-  function apply(){
-    vb.w=Math.min(W,Math.max(W/MAXZ,vb.w));vb.h=vb.w*H/W;
-    vb.x=Math.min(W-vb.w,Math.max(0,vb.x));vb.y=Math.min(H-vb.h,Math.max(0,vb.y));
-    svg.setAttribute('viewBox',vb.x.toFixed(2)+' '+vb.y.toFixed(2)+' '+vb.w.toFixed(2)+' '+vb.h.toFixed(2));
-    if(hint) hint.textContent=vb.w<W-0.01?'x'+(W/vb.w).toFixed(1)+' - drag to pan, double-click to reset':'scroll to zoom, drag to pan';
-    svg.classList.toggle('radar-zoomed',vb.w<W-0.01);
-  }
-  function frac(ev){const r=svg.getBoundingClientRect();return {fx:(ev.clientX-r.left)/(r.width||1),fy:(ev.clientY-r.top)/(r.height||1),rw:r.width||1,rh:r.height||1};}
-  svg.addEventListener('wheel',ev=>{
-    ev.preventDefault();
-    const f=frac(ev),dy=ev.deltaY*(ev.deltaMode===1?16:ev.deltaMode===2?100:1),k=Math.exp(Math.max(-300,Math.min(300,dy))*0.0016);
-    const px=vb.x+f.fx*vb.w,py=vb.y+f.fy*vb.h;            // SVG point under the cursor stays put
-    vb.w=Math.min(W,Math.max(W/MAXZ,vb.w*k));vb.h=vb.w*H/W;vb.x=px-f.fx*vb.w;vb.y=py-f.fy*vb.h;apply();
-  },{passive:false});
-  svg.addEventListener('pointerdown',ev=>{
-    if(ev.button!==undefined&&ev.button!==0) return;
-    drag={sx:ev.clientX,sy:ev.clientY,x:vb.x,y:vb.y};
-    try{svg.setPointerCapture(ev.pointerId);}catch(e){}
-    svg.classList.add('radar-drag');
-  });
-  svg.addEventListener('pointermove',ev=>{
-    if(!drag) return;const f=frac(ev);
-    vb.x=drag.x-(ev.clientX-drag.sx)/f.rw*vb.w;vb.y=drag.y-(ev.clientY-drag.sy)/f.rh*vb.h;apply();
-  });
-  const end=()=>{drag=null;svg.classList.remove('radar-drag');};
-  svg.addEventListener('pointerup',end);svg.addEventListener('pointercancel',end);
-  svg.addEventListener('dblclick',()=>{vb={x:0,y:0,w:W,h:H};apply();});
-  apply();
-})();

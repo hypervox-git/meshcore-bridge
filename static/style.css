@@ -294,3 +294,83 @@
 .nb-table td.nbt-old{opacity:.45}
 .nb-az{font-size:9px;color:var(--text-muted);margin-left:4px}
 .sw-best{font-weight:700;text-decoration:underline}
+
+/* ===================== Messages / Aim / Set up layout ===================== */
+/* Dec 2026: the bridge opens on the conversation. Messages is a three-pane
+   view (conversations | thread | radio context); Aim holds the map, compass,
+   neighbours and the best-bearing tools; Set up holds everything you change
+   once. Diagnostics sits behind the subnav drawer. */
+
+.sys-inline{gap:.35rem;font-family:'Share Tech Mono',monospace}
+.sys-k{font-family:'JetBrains Mono',monospace;font-size:8.5px;color:var(--text-muted);letter-spacing:.06em}
+.sys-k:not(:first-child){margin-left:.35rem}
+.nav-right{margin-left:auto}
+.nav-sub{margin-left:.4rem;font-family:'Share Tech Mono',monospace;font-size:11px;color:var(--accent);letter-spacing:0}
+.aim-page{max-width:900px;margin:0 auto;padding:1rem}
+.sweep-row{border-top:1px solid var(--border);padding-top:.6rem;margin-top:.4rem}
+#page-aim #leaflet-map{flex:none;height:360px;border:1px solid var(--border);border-radius:3px;margin-top:.5rem}
+#page-aim #tracker-bar,#page-aim #sim-bar{border-radius:3px}
+
+.msg-layout{display:grid;grid-template-columns:212px minmax(0,1fr) 232px;flex:1;min-height:0;background:var(--border);gap:1px}
+.msg-rail{background:var(--surface);overflow-y:auto;padding:.5rem 0;min-width:0}
+.msg-rail::-webkit-scrollbar{width:3px}
+.msg-rail::-webkit-scrollbar-thumb{background:var(--border)}
+.msg-main{background:var(--bg);display:flex;flex-direction:column;min-width:0;overflow:hidden}
+
+.rail-head{font-size:9px;letter-spacing:.12em;text-transform:uppercase;color:var(--text-muted);padding:.5rem .7rem .3rem}
+.rail-empty{font-size:10px;color:var(--text-muted);padding:.2rem .7rem .5rem;line-height:1.5}
+
+.conv{padding:.45rem .7rem;cursor:pointer;border-left:2px solid transparent}
+.conv:hover{background:var(--surface2)}
+.conv.on{background:var(--surface2);border-left-color:var(--accent)}
+.conv-top{display:flex;align-items:baseline;justify-content:space-between;gap:.4rem}
+.conv-name{font-size:11.5px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.conv.on .conv-name{color:var(--accent)}
+.conv-age{font-size:9px;color:var(--text-muted);flex-shrink:0}
+.conv-pip{background:var(--accent);color:var(--bg);border-radius:999px;padding:0 5px;font-size:9px;font-weight:700;flex-shrink:0}
+.conv-prev{font-size:10px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+
+.thread-head{display:flex;align-items:baseline;gap:.6rem;padding:.6rem .9rem;border-bottom:1px solid var(--border);background:var(--surface);flex-shrink:0;flex-wrap:wrap}
+.thread-title{font-size:12px;font-weight:700;color:var(--text)}
+.thread-sub{font-size:9.5px;color:var(--text-muted)}
+.compose-count{font-size:9px;color:var(--text-muted);flex-shrink:0;font-family:'Share Tech Mono',monospace}
+
+.msg-ctx{padding:.5rem .6rem}
+.ctx-ant{display:flex;align-items:center;gap:.6rem;background:var(--surface2);border:1px solid var(--accent);border-radius:3px;padding:.5rem .6rem;cursor:pointer;margin:0 .1rem .5rem}
+.ctx-dial{width:40px;height:40px;flex:none}
+.ctx-az{font-family:'Share Tech Mono',monospace;font-size:20px;color:var(--accent);line-height:1}
+.ctx-ant-sub{font-size:9px;color:var(--text-muted);margin-top:2px}
+.ctx-tiles{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--border);margin:0 .1rem}
+.ctx-tile{background:var(--surface2);padding:.35rem .5rem}
+.ctx-label{font-size:8.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--text-muted)}
+.ctx-val{font-family:'Share Tech Mono',monospace;font-size:14px;color:var(--text)}
+.ctx-row{display:flex;justify-content:space-between;gap:.4rem;padding:.25rem .7rem;font-size:10.5px}
+.ctx-row-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text)}
+.ctx-row-val{font-family:'Share Tech Mono',monospace;color:var(--text-muted);flex-shrink:0}
+
+@media(max-width:1099px){
+  .msg-layout{grid-template-columns:196px minmax(0,1fr)}
+  .msg-ctx{display:none}
+}
+@media(max-width:760px){
+  /* Phone: the thread is the page. Conversations become a scrolling strip. */
+  .msg-layout{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+  .msg-rail#conv-rail{display:flex;align-items:stretch;gap:1px;overflow-x:auto;overflow-y:hidden;padding:0;border-bottom:1px solid var(--border)}
+  .msg-rail#conv-rail .rail-head{display:none}
+  .msg-rail#conv-rail>div{display:flex;flex-shrink:0}
+  .msg-rail#conv-rail .conv{border-left:none;border-bottom:2px solid transparent;white-space:nowrap;padding:.5rem .7rem}
+  .msg-rail#conv-rail .conv.on{border-bottom-color:var(--accent)}
+  .msg-rail#conv-rail .conv-prev{display:none}
+  .msg-rail#conv-rail .conv-age{display:none}
+  .aim-page{padding:.6rem}
+  #page-aim #leaflet-map{height:260px}
+}
+
+@media(max-width:760px){
+  /* Header: let the status chips wrap instead of being clipped by the fixed row
+     height, and drop the Pi vitals — they belong on Diagnostics, not the phone. */
+  .header-top{height:auto;min-height:52px;padding:.35rem 0;flex-wrap:wrap;gap:.3rem}
+  .sys-inline{display:none}
+  /* Conversation strip: an empty section would otherwise take a slot of its own */
+  .msg-rail#conv-rail .rail-empty{display:none}
+}
