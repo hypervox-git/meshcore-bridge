@@ -320,6 +320,8 @@
 .rail-head{font-size:9px;letter-spacing:.12em;text-transform:uppercase;color:var(--text-muted);padding:.5rem .7rem .3rem}
 .rail-empty{font-size:10px;color:var(--text-muted);padding:.2rem .7rem .5rem;line-height:1.5}
 
+.thread-warn{margin:.6rem;padding:.5rem .6rem;border:1px solid var(--warn);border-left-width:3px;border-radius:3px;background:var(--surface);color:var(--warn);font-size:11px;line-height:1.5}
+
 .conv{padding:.45rem .7rem;cursor:pointer;border-left:2px solid transparent}
 .conv:hover{background:var(--surface2)}
 .conv.on{background:var(--surface2);border-left-color:var(--accent)}

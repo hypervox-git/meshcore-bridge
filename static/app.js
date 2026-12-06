@@ -94,7 +94,7 @@ socket.on('packet',(data)=>{
 socket.on('channels',(data)=>{
   channelMap={};
   data.forEach(ch=>{channelMap[ch.index]=ch;ensureThread('ch:'+ch.index);});
-  renderRail();
+  renderRail();renderThread();     // the channel's real name, and any warning about it
 });
 socket.on('local_node',(data)=>{localNodeId=data.id;});
 socket.on('aliases',(data)=>{Object.assign(aliases,data);renderNodes();});
@@ -294,6 +294,19 @@ function ensureThread(tid){
   if(!threads[tid]) threads[tid]={id:tid,msgs:[],unread:0,lastTs:0};
   return threads[tid];
 }
+// A channel the node cannot actually carry: no secret stored on it (configured false),
+// or the node did not answer when asked (null). Without this the Messages tab shows an
+// empty public thread and no reason for it.
+function channelWarning(tid){
+  if(!tid||!tid.startsWith('ch:')) return '';
+  const idx=parseInt(tid.slice(3));
+  const ch=channelMap[idx];
+  if(!ch) return '';
+  if(ch.configured===false) return 'This node has no channel '+idx+' configured, so it cannot receive or send messages on it. Add the channel on the node, then restart the bridge.';
+  if(ch.configured===null||ch.configured===undefined) return 'Channel '+idx+' state unknown — the node did not answer'+(ch.error?' ('+ch.error+')':'')+'.';
+  return '';
+}
+
 function threadLabel(tid){
   if(tid.startsWith('dm:')){
     const id=tid.slice(3);
@@ -356,12 +369,15 @@ function renderThread(){
   const body=document.getElementById('thread-body');if(!body) return;
   const t=threads[activeThread];
   const isDm=activeThread.startsWith('dm:');
+  const warn=channelWarning(activeThread);
   setText('thread-title',threadLabel(activeThread));
-  setText('thread-sub',isDm?'direct — encrypted to this contact':'public channel — anyone on these radio settings can read it');
+  setText('thread-sub',isDm?'direct — encrypted to this contact'
+    :warn?'not usable on this node':'public channel — anyone on these radio settings can read it');
   const input=document.getElementById('thread-input');
   if(input) input.placeholder='Message '+threadLabel(activeThread)+'...';
-  if(!t||!t.msgs.length){body.innerHTML='<div class="empty-state">No messages yet</div>';return;}
-  body.innerHTML=t.msgs.map(entry=>{
+  const banner=warn?'<div class="thread-warn">'+escHtml(warn)+'</div>':'';
+  if(!t||!t.msgs.length){body.innerHTML=banner+'<div class="empty-state">No messages yet</div>';return;}
+  body.innerHTML=banner+t.msgs.map(entry=>{
     const sent=entry.sent||(localNodeId&&entry.from===localNodeId);
     const clock=new Date(entry.ts).toLocaleTimeString('en-GB',{hour12:false,hour:'2-digit',minute:'2-digit'});
     const snr=entry.snr!=null?' · SNR '+entry.snr+' dB':'';
@@ -657,11 +673,7 @@ const API_ENDPOINTS=[
   {method:'GET',path:'/api/lora',desc:'Current LoRa radio configuration'},
   {method:'POST',path:'/api/lora',desc:'Update LoRa config (releases + reacquires the serial port). Body: {region, modem_preset, hop_limit, tx_power, tx_enabled, sx126x_rx_boosted_gain, ignore_mqtt, use_preset}'},
   {method:'GET',path:'/api/security',desc:'Security assessment with score and recommendations'},
-  {method:'GET',path:'/api/channels',desc:'Configured channels'},
-  {method:'POST',path:'/api/channels',desc:'Add channel. Body: {name}'},
-  {method:'DELETE',path:'/api/channels/:index',desc:'Delete channel'},
-  {method:'GET',path:'/api/channels/:index/url',desc:'Channel share URL'},
-  {method:'GET',path:'/api/channels/:index/qr',desc:'Channel QR PNG'},
+  {method:'GET',path:'/api/channels',desc:"The node's channel table: name, hash, and whether a secret is stored (configured false = the node cannot carry messages on it)"},
   {method:'POST',path:'/api/send',desc:'Send message. Body: {text, channel}'},
   {method:'POST',path:'/api/neighbors/discover',desc:'Zero-hop neighbour discovery (rate-limited, duty-cycle budgeted). Body: {types:[repeater,room,sensor,client], wait_s}'},
   {method:'POST',path:'/api/neighbors/remote',desc:'A repeater neighbour table. Body: {to, password}'},

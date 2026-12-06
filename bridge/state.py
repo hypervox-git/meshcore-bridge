@@ -71,9 +71,16 @@ def append_message(entry):
     save_json(MSG_LOG_FILE, message_log[-MAX_LOG:])
 
 
-def update_node_db(node_id, data):
+def update_node_db(node_id, data, save=True):
+    """save=False updates in memory only - for a batch (a whole contact list), so the
+    file is written once at the end instead of once per node."""
     if node_id not in node_db:
         node_db[node_id] = {}
     node_db[node_id].update(data)
     node_db[node_id]["lastSeen"] = int(time.time())
+    if save:
+        save_json(NODE_DB_FILE, node_db)
+
+
+def save_node_db():
     save_json(NODE_DB_FILE, node_db)

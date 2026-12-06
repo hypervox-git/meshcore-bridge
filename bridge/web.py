@@ -423,8 +423,17 @@ def api_test_trace():
 
 @app.route("/api/channels")
 def api_channels():
-    # MeshCore: one chat channel (index 0) is used for sending; avoids a 404 on dashboard load.
-    return jsonify([{"index": 0, "name": "public", "role": "PRIMARY", "psk_type": "meshcore"}])
+    # The node's real channel table. This used to report a public channel 0 whatever the
+    # node actually held, so a node with no channel 0 looked like an empty chat instead
+    # of one that cannot carry public messages at all. 'configured' carries that: False
+    # = no secret on the node, None = the node did not answer.
+    try:
+        return jsonify([mc.channel_info(0)])
+    except Exception as e:
+        if mc.last_channels:
+            return jsonify(mc.last_channels)
+        return jsonify([{"index": 0, "name": "", "hash": None, "role": "PRIMARY",
+                         "psk_type": "unknown", "configured": None, "error": str(e)}])
 
 
 @app.route("/api/aliases", methods=["GET"])

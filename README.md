@@ -318,3 +318,6 @@ stores incl. location history). Commit only `config.example.py`. Verify with
   Test/Neighbours panels only) - the library's `send_cmd` is the hook to build on.
 - The Messages UI reuses the existing channel chat tab (channel 0). Per-contact DM
   targeting in the UI is a small frontend addition once payloads are confirmed.
+- Channels are read from the node but not written to it: if the Messages tab reports
+  that channel 0 has no secret, add the channel on the node itself (the library's
+  `set_channel` is the hook for doing it from here).

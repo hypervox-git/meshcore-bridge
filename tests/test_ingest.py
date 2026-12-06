@@ -1,0 +1,238 @@
+# Regression tests for the Dec-2026 ingest bugs: the node held a full contact list and
+# was hearing the mesh, yet node_db, the map and the message log were all empty.
+#
+# Every payload below is shaped exactly as the meshcore library builds it (see its
+# reader.py), which is the point: the handlers were written against guessed field names
+# and nothing caught the difference.
+import asyncio
+
+import pytest
+
+from bridge import meshcore_io as io
+from bridge import mqtt_bridge, state
+
+
+class Ev:
+    def __init__(self, payload, etype='event'):
+        self.type, self.payload = etype, payload
+
+
+class FakeCommands:
+    def __init__(self, channel=None, fail=None):
+        self._channel, self._fail = channel, fail
+        self.asked = []
+
+    async def get_channel(self, idx):
+        self.asked.append(idx)
+        if self._fail:
+            raise RuntimeError(self._fail)
+        return Ev(dict(self._channel or {}, channel_idx=idx), 'channel_info')
+
+
+class FakeMC:
+    """Stands in for a connected node: a contact list and a channel table."""
+
+    def __init__(self, contacts=None, channel=None, fail=None):
+        self.contacts = contacts or {}
+        self.commands = FakeCommands(channel, fail)
+        self.auto_update_contacts = False
+        self.refreshed = 0
+
+    def get_contact_by_key_prefix(self, prefix):
+        for key, c in self.contacts.items():
+            if key.lower().startswith(prefix.lower()) or prefix.lower().startswith(key.lower()):
+                return c
+        return None
+
+    async def ensure_contacts(self, follow=False):
+        self.refreshed += 1
+        return True
+
+
+OAK = {'public_key': '57dc03b6' + 'ab' * 28, 'adv_name': 'OAK RPTR', 'type': 'repeater',
+       'adv_lat': 51.481449, 'adv_lon': -2.600109}
+NOX = {'public_key': 'c6e2f790' + 'cd' * 28, 'adv_name': 'Nox Solar Repeater',
+       'type': 'repeater', 'adv_lat': 0, 'adv_lon': 0}          # no position stored
+
+PUBLIC_SECRET = bytes.fromhex(io.PUBLIC_CHANNEL_SECRET)
+
+
+@pytest.fixture
+def quiet(monkeypatch):
+    """Capture Socket.IO emits; keep MQTT out of it."""
+    emitted = []
+    monkeypatch.setattr(io.socketio, 'emit', lambda ev, data=None, **k: emitted.append((ev, data)))
+    for name in ('publish_packet', 'publish_position'):
+        monkeypatch.setattr(mqtt_bridge, name, lambda *a, **k: None)
+    monkeypatch.setattr(mqtt_bridge, 'publish_ha_state', lambda *a, **k: None)
+    monkeypatch.setattr(io, 'record_position_history', lambda *a, **k: None)
+    state.node_db.clear()
+    state.message_log.clear()
+    yield emitted
+    state.node_db.clear()
+
+
+# ---- adverts -----------------------------------------------------------------
+
+def test_advert_records_the_node_from_its_contact(quiet, monkeypatch):
+    """The ADVERTISEMENT push carries the public key ALONE. Name and position have to
+    come from the contact entry; reading them off the payload recorded nothing."""
+    monkeypatch.setattr(io, 'mc', FakeMC({OAK['public_key']: OAK}))
+    io._on_advert(Ev({'public_key': OAK['public_key']}, 'advertisement'))
+
+    entry = state.node_db.get('!57dc03b6')
+    assert entry, 'the advert left no node in the database'
+    assert entry['name'] == 'OAK RPTR'
+    assert (entry['lat'], entry['lon']) == (51.481449, -2.600109)
+    assert entry['hw'] == 'repeater'
+    assert any(e == 'packet' and d['decoded']['portnum'] == 'POSITION_APP'
+               for e, d in quiet), 'no position packet reached the map'
+
+
+def test_advert_without_a_known_contact_still_records_the_node(quiet, monkeypatch):
+    monkeypatch.setattr(io, 'mc', FakeMC({}))
+    io._on_advert(Ev({'public_key': 'deadbeef' + '00' * 28}, 'advertisement'))
+    assert '!deadbeef' in state.node_db      # nameless, but present and timestamped
+
+
+def test_zero_coordinates_are_not_a_position(quiet, monkeypatch):
+    monkeypatch.setattr(io, 'mc', FakeMC({NOX['public_key']: NOX}))
+    io._on_advert(Ev({'public_key': NOX['public_key']}, 'advertisement'))
+    entry = state.node_db['!c6e2f790']
+    assert entry['name'] == 'Nox Solar Repeater'
+    assert 'lat' not in entry and 'lon' not in entry
+    assert not any(e == 'packet' for e, _ in quiet)   # nothing to put on the map
+
+
+# ---- contact list ------------------------------------------------------------
+
+def test_contacts_event_fills_node_db_from_its_payload(quiet, monkeypatch):
+    """The list has to be read from the event, not from mc.contacts: the library's own
+    handler that fills mc.contacts is a coroutine and may not have run yet. That race
+    is what left node_db empty while the node held 20 contacts."""
+    monkeypatch.setattr(io, 'mc', FakeMC({}))        # mc.contacts still empty
+    io._on_contacts(Ev({OAK['public_key']: OAK, NOX['public_key']: NOX}, 'contacts'))
+    assert set(state.node_db) == {'!57dc03b6', '!c6e2f790'}
+    assert state.node_db['!57dc03b6']['name'] == 'OAK RPTR'
+
+
+def test_contact_ingest_writes_the_file_once(quiet, monkeypatch):
+    """A whole contact list is one file write, not one per node - this runs on every
+    refresh and the node DB lives on the Pi's SD card."""
+    saves = []
+    monkeypatch.setattr(state, 'save_json', lambda p, d: saves.append(p))
+    monkeypatch.setattr(io, 'mc', FakeMC({}))
+    io._on_contacts(Ev({OAK['public_key']: OAK, NOX['public_key']: NOX}, 'contacts'))
+    assert len(state.node_db) == 2 and len(saves) == 1
+
+
+def test_new_contact_keeps_its_position(quiet, monkeypatch):
+    monkeypatch.setattr(io, 'mc', FakeMC({}))
+    io._on_contact(Ev(OAK, 'new_contact'))
+    assert state.node_db['!57dc03b6']['lat'] == 51.481449
+
+
+def test_refresh_loop_only_asks_while_connected(monkeypatch):
+    fake = FakeMC({})
+    monkeypatch.setattr(io, 'mc', fake)
+    monkeypatch.setattr(io, 'CONTACT_REFRESH_S', 0)
+
+    async def run_one_cycle():
+        task = asyncio.ensure_future(io._contact_refresh_loop())
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        task.cancel()
+
+    state.serial_connected = False
+    asyncio.run(run_one_cycle())
+    assert fake.refreshed == 0
+
+    state.serial_connected = True
+    asyncio.run(run_one_cycle())
+    assert fake.refreshed >= 1
+    state.serial_connected = False
+
+
+# ---- channels ----------------------------------------------------------------
+
+def test_public_channel_is_reported_as_configured(monkeypatch):
+    monkeypatch.setattr(io, 'mc', FakeMC(channel={'channel_name': 'public',
+                                                  'channel_secret': PUBLIC_SECRET,
+                                                  'channel_hash': '8b'}))
+    ch = asyncio.run(io._channel_info(0))
+    assert ch == {'index': 0, 'name': 'public', 'hash': '8b', 'role': 'PRIMARY',
+                  'psk_type': 'public', 'configured': True}
+
+
+def test_empty_secret_means_the_node_has_no_such_channel(monkeypatch):
+    """A node reflashed to companion firmware can come up with channel 0 unset. The
+    bridge used to claim a public channel 0 regardless, so the Messages tab showed an
+    empty public thread and no reason for it."""
+    monkeypatch.setattr(io, 'mc', FakeMC(channel={'channel_name': '',
+                                                  'channel_secret': b'\x00' * 16,
+                                                  'channel_hash': '00'}))
+    ch = asyncio.run(io._channel_info(0))
+    assert ch['configured'] is False
+    assert ch['psk_type'] == 'unset'
+
+
+def test_custom_channel_secret_is_configured_but_not_public(monkeypatch):
+    monkeypatch.setattr(io, 'mc', FakeMC(channel={'channel_name': 'graham_main',
+                                                  'channel_secret': b'\x11' * 16,
+                                                  'channel_hash': '4f'}))
+    ch = asyncio.run(io._channel_info(0))
+    assert (ch['name'], ch['psk_type'], ch['configured']) == ('graham_main', 'custom', True)
+
+
+def test_no_node_or_no_reply_raises(monkeypatch):
+    monkeypatch.setattr(io, 'mc', None)
+    with pytest.raises(RuntimeError, match='not connected'):
+        asyncio.run(io._channel_info(0))
+    monkeypatch.setattr(io, 'mc', FakeMC(channel={}))        # reply without a secret
+    with pytest.raises(RuntimeError, match='did not return channel'):
+        asyncio.run(io._channel_info(0))
+
+
+def test_refresh_channels_emits_and_caches(monkeypatch):
+    emitted = []
+    monkeypatch.setattr(io.socketio, 'emit', lambda ev, data=None, **k: emitted.append((ev, data)))
+    monkeypatch.setattr(io, 'mc', FakeMC(channel={'channel_name': 'public',
+                                                  'channel_secret': PUBLIC_SECRET,
+                                                  'channel_hash': '8b'}))
+    asyncio.run(io._refresh_channels())
+    assert emitted[0][0] == 'channels'
+    assert io.last_channels[0]['configured'] is True
+
+
+def test_refresh_channels_survives_a_silent_node(monkeypatch):
+    monkeypatch.setattr(io.socketio, 'emit', lambda *a, **k: None)
+    monkeypatch.setattr(io, 'mc', FakeMC(fail='timeout'))
+    chans = asyncio.run(io._refresh_channels())
+    assert chans[0]['configured'] is None and 'timeout' in chans[0]['error']
+
+
+def test_api_channels_reports_the_nodes_table(monkeypatch):
+    from bridge import web  # noqa: F401 — registers the routes
+    from bridge.extensions import app
+    monkeypatch.setattr(io, 'mc', FakeMC(channel={'channel_name': 'public',
+                                                  'channel_secret': PUBLIC_SECRET,
+                                                  'channel_hash': '8b'}))
+    monkeypatch.setattr(io, 'channel_info', lambda idx=0: asyncio.run(io._channel_info(idx)))
+    with app.test_client() as c:
+        data = c.get('/api/channels').get_json()
+    assert data[0]['configured'] is True and data[0]['name'] == 'public'
+
+
+def test_api_channels_falls_back_to_the_cache(monkeypatch):
+    from bridge import web  # noqa: F401 — registers the routes
+    from bridge.extensions import app
+    cached = [{'index': 0, 'name': 'public', 'configured': True}]
+    monkeypatch.setattr(io, 'last_channels', cached)
+    monkeypatch.setattr(io, 'channel_info', lambda idx=0: (_ for _ in ()).throw(RuntimeError('loop not started')))
+    with app.test_client() as c:
+        assert c.get('/api/channels').get_json() == cached
+
+    monkeypatch.setattr(io, 'last_channels', [])
+    with app.test_client() as c:
+        d = c.get('/api/channels').get_json()
+    assert d[0]['configured'] is None and 'loop not started' in d[0]['error']

@@ -34,6 +34,15 @@ mc = None             # MeshCore instance
 _gone = None          # asyncio.Event: set when a connected link has been lost for good
 RETRY_MIN = 5         # s, first reconnect delay (doubles on repeated failure)
 RETRY_MAX = 60
+CONTACT_REFRESH_S = 300   # safety-net contact re-fetch; only reaches the node when the
+                          # list is marked dirty, so it costs nothing while idle
+
+# MeshCore's well-known public-channel key. A channel holding this secret is the
+# public channel; one holding all zeros is not configured at all.
+PUBLIC_CHANNEL_SECRET = '8b3387e9c5cdea6ac9e5edbaa115cd72'
+
+last_channels = []    # most recent channel table read off the node (for /api/channels
+                      # to answer from while the link is down)
 
 
 # ---- helpers -----------------------------------------------------------------
@@ -55,6 +64,31 @@ def _node_id(payload):
     return name or '?'
 
 
+def _contact_for(key):
+    """The node's contact entry for a public key (a prefix is fine).
+
+    Push events carry the sender's key and nothing else, so a name or a location
+    has to come from here.
+    """
+    if not key or mc is None:
+        return {}
+    try:
+        return mc.get_contact_by_key_prefix(str(key).lower()) or {}
+    except Exception:
+        return {}
+
+
+def _loc(payload):
+    """(lat, lon) rounded, or None. A contact with no position stores 0/0, which is
+    'unknown' rather than a point in the Gulf of Guinea."""
+    try:
+        lat = float(_g(payload, 'adv_lat', 'lat', 'latitude', default=0) or 0)
+        lon = float(_g(payload, 'adv_lon', 'lon', 'longitude', default=0) or 0)
+    except (TypeError, ValueError):
+        return None
+    return (round(lat, 6), round(lon, 6)) if (lat or lon) else None
+
+
 def _emit_status():
     socketio.emit('status', {'serial': state.serial_connected,
                              'mqtt': state.mqtt_connected,
@@ -67,7 +101,10 @@ def _set_connected(ok, reason=None):
     _emit_status()
 
 
-def _publish_node(nid, name=None, snr=None, battery=None, lat=None, lon=None, hw=None):
+def _publish_node(nid, name=None, snr=None, battery=None, lat=None, lon=None, hw=None,
+                  save=True):
+    if not nid or nid == '?':          # no identifiable sender: nothing to file it under
+        return
     entry = {}
     if name is not None:
         entry['name'] = name
@@ -80,8 +117,10 @@ def _publish_node(nid, name=None, snr=None, battery=None, lat=None, lon=None, hw
         entry['lon'] = lon
     if hw is not None:
         entry['hw'] = hw
-    if entry:
-        update_node_db(nid, entry)
+    # Always write, even with nothing to add: being heard from is itself the news, and
+    # update_node_db stamps lastSeen. Skipping an empty entry (what this did until
+    # Dec 2026) meant a node whose details we don't know yet was never recorded at all.
+    update_node_db(nid, entry, save=save)
     score = health_score(node_db.get(nid, {}))
     mqtt_bridge.publish_ha_state(nid, 'health', score)
     if snr is not None:
@@ -165,28 +204,34 @@ def _on_chan(event):
 
 
 def _on_advert(event):
+    # The ADVERTISEMENT push carries the sender's public key and nothing else
+    # (meshcore reader.py: {"public_key": <32 bytes hex>}). Its name and location live
+    # in the node's own contact entry, so merge the two before reading fields off it.
+    # Reading them straight from the payload - which is what this did until Dec 2026 -
+    # left every field None, so _publish_node built an empty entry and no node was ever
+    # recorded: an empty node list and map while the node held a full contact list.
     p = event.payload or {}
-    nid = _node_id(p)
-    name = _g(p, 'adv_name', 'name')
-    lat = _g(p, 'adv_lat', 'lat', 'latitude')
-    lon = _g(p, 'adv_lon', 'lon', 'longitude')
-    snr = _g(p, 'SNR', 'snr')
-    if lat and lon:
-        lat = round(float(lat), 6)
-        lon = round(float(lon), 6)
+    key = _g(p, 'public_key', 'pubkey', 'pubkey_prefix', default='')
+    merged = dict(_contact_for(key))
+    merged.update(p)
+    nid = _node_id(merged)
+    name = _g(merged, 'adv_name', 'name')
+    snr = _g(merged, 'SNR', 'snr')
+    hw = _g(merged, 'type', 'contact_type')
+    loc = _loc(merged)
+    lat, lon = loc if loc else (None, None)
+    if loc:
         record_position_history(nid, lat, lon)
         mqtt_bridge.publish_position(nid, lat, lon)
         _emit_packet({'from': nid, 'fromId': nid,
                       'decoded': {'portnum': 'POSITION_APP',
                                   'position': {'latitudeI': int(lat * 1e7),
                                                'longitudeI': int(lon * 1e7)}}})
-    _publish_node(nid, name=name, snr=snr, lat=lat and round(float(lat), 6),
-                  lon=lon and round(float(lon), 6))
+    _publish_node(nid, name=name, snr=snr, lat=lat, lon=lon, hw=hw)
     try:                                  # persistent neighbour table: only nodes already near us
         from bridge import nbtable
-        key = _g(p, 'public_key', 'pubkey', 'pubkey_prefix', default='')
         if key:
-            nbtable.heard(key, 'advert', snr=snr, name=name, strict=True)
+            nbtable.heard(key, 'advert', snr=snr, name=name, lat=lat, lon=lon, strict=True)
     except Exception as e:
         print(f'[nbtable] advert: {e}')
 
@@ -213,8 +258,10 @@ def _on_battery(event):
 def _on_contact(event):
     p = event.payload or {}
     nid = _node_id(p)
+    loc = _loc(p)
     _publish_node(nid, name=_g(p, 'adv_name', 'name'),
-                  hw=_g(p, 'type', 'contact_type'))
+                  hw=_g(p, 'type', 'contact_type'),
+                  lat=loc[0] if loc else None, lon=loc[1] if loc else None)
 
 
 def _on_disconnect(event):
@@ -234,20 +281,110 @@ def _on_connected(event):
 
 # ---- contact ingest ----------------------------------------------------------
 
-def _ingest_contacts():
+def _ingest_contacts(items=None):
+    """Put the node's contact list into node_db. Pass `items` when the contacts are in
+    hand (a CONTACTS event payload); otherwise mc.contacts is read."""
     try:
-        contacts = getattr(mc, 'contacts', {}) or {}
-        items = contacts.values() if isinstance(contacts, dict) else contacts
+        if items is None:
+            contacts = getattr(mc, 'contacts', {}) or {}
+            items = contacts.values() if isinstance(contacts, dict) else contacts
         for c in items:
             nid = _node_id(c)
+            loc = _loc(c)
+            # save=False: one file write at the end, not one per contact
             _publish_node(nid, name=_g(c, 'adv_name', 'name'),
                           hw=_g(c, 'type', 'contact_type'),
-                          lat=_g(c, 'adv_lat', 'lat'), lon=_g(c, 'adv_lon', 'lon'))
+                          lat=loc[0] if loc else None, lon=loc[1] if loc else None,
+                          save=False)
+        state.save_node_db()
     except Exception as e:
         print(f"[meshcore] contact ingest error: {e}")
 
 
+def _on_contacts(event):
+    """The node's contact list arrived.
+
+    Ingest from the event payload rather than mc.contacts: the library's own handler
+    that fills mc.contacts is a coroutine and may not have run yet. Waiting on
+    mc.contacts straight after ensure_contacts() is what used to leave node_db empty -
+    the list landed a moment after the one-shot ingest had already read it as empty,
+    and with every contact already in the node's flash no NEW_CONTACT followed to
+    cover for it.
+    """
+    p = event.payload if isinstance(getattr(event, 'payload', None), dict) else {}
+    _ingest_contacts(list(p.values()))
+
+
+# ---- channels ----------------------------------------------------------------
+
+def _secret_hex(v):
+    if isinstance(v, (bytes, bytearray)):
+        return v.hex()
+    return str(v or '').strip().lower()
+
+
+async def _channel_info(idx=0):
+    """One entry of the node's real channel table.
+
+    A channel whose secret is all zeros is not configured, and the firmware cannot
+    decrypt - so cannot deliver - group messages on it. The bridge used to report a
+    public channel 0 unconditionally, which made an unconfigured node look like an
+    empty chat rather than a node with no channel.
+    """
+    if mc is None:
+        raise RuntimeError('not connected to a node')
+    ev = await mc.commands.get_channel(int(idx))
+    p = getattr(ev, 'payload', None) or {}
+    if 'channel_secret' not in p:
+        raise RuntimeError(f"node did not return channel {idx} "
+                           f"({getattr(ev, 'type', 'no reply')})")
+    secret = _secret_hex(p.get('channel_secret'))
+    public = secret == PUBLIC_CHANNEL_SECRET
+    configured = bool(secret.strip('0'))
+    name = (p.get('channel_name') or '').strip()
+    return {'index': int(idx),
+            'name': name or ('public' if public else ''),
+            'hash': p.get('channel_hash'),
+            'role': 'PRIMARY' if int(idx) == 0 else 'SECONDARY',
+            'psk_type': 'public' if public else ('custom' if configured else 'unset'),
+            'configured': configured}
+
+
+def channel_info(idx=0):
+    """Sync wrapper for Flask threads. Never call this from the asyncio loop itself -
+    _run would wait on the loop it is running in."""
+    return _run(_channel_info(idx))
+
+
+async def _refresh_channels():
+    global last_channels
+    try:
+        last_channels = [await _channel_info(0)]
+    except Exception as e:
+        print(f"[meshcore] channel 0: {e}")
+        last_channels = [{'index': 0, 'name': '', 'hash': None, 'role': 'PRIMARY',
+                          'psk_type': 'unknown', 'configured': None, 'error': str(e)}]
+    socketio.emit('channels', last_channels, namespace='/')
+    ch = last_channels[0]
+    if ch.get('configured') is False:
+        print("[meshcore] channel 0 has no secret: this node cannot receive or send "
+              "public-channel messages until the channel is added to it.")
+    return last_channels
+
+
 # ---- async loop --------------------------------------------------------------
+
+async def _contact_refresh_loop():
+    """Safety net behind the CONTACTS event: re-fetch the list when the node has marked
+    it dirty (an advert from an unknown node does that). A no-op otherwise."""
+    while True:
+        await asyncio.sleep(CONTACT_REFRESH_S)
+        try:
+            if mc is not None and state.serial_connected:
+                await mc.ensure_contacts(follow=True)
+        except Exception as e:
+            print(f"[meshcore] contact refresh: {e}")
+
 
 async def _connect_once():
     """One connection attempt. Raises with a human-readable reason on failure."""
@@ -264,9 +401,9 @@ async def _connect_once():
                            "process using it?) or not flashed as a SERIAL companion")
     mc = new
     iface_ref[0] = mc
-    # a single 'channels' emit gives the UI a channel-0 chat tab for sending
-    socketio.emit('channels', [{'index': 0, 'name': 'public', 'role': 'PRIMARY',
-                               'psk_type': 'meshcore'}], namespace='/')
+    # An advert from a node whose details have changed marks the contact list dirty;
+    # let the library re-fetch it, which lands as a CONTACTS event below.
+    mc.auto_update_contacts = True
 
     if MESHCORE_DEBUG:
         mc.subscribe(None, _on_any)
@@ -274,16 +411,19 @@ async def _connect_once():
     mc.subscribe(EventType.CHANNEL_MSG_RECV, _on_chan)
     mc.subscribe(EventType.ADVERTISEMENT, _on_advert)
     mc.subscribe(EventType.NEW_CONTACT, _on_contact)
+    mc.subscribe(EventType.CONTACTS, _on_contacts)
     mc.subscribe(EventType.TELEMETRY_RESPONSE, _on_telemetry)
     mc.subscribe(EventType.BATTERY, _on_battery)
     mc.subscribe(EventType.DISCONNECTED, _on_disconnect)
     mc.subscribe(EventType.CONNECTED, _on_connected)
 
     try:
-        await mc.ensure_contacts()
+        await mc.ensure_contacts()      # -> CONTACTS -> _on_contacts fills node_db
     except Exception as e:
         print(f"[meshcore] ensure_contacts: {e}")
-    _ingest_contacts()
+    _ingest_contacts()                  # whatever is already in hand
+    # The UI's channel list comes from the node, not from an assumption.
+    await _refresh_channels()
     try:
         await mc.start_auto_message_fetching()
     except Exception as e:
@@ -325,6 +465,7 @@ def _run_loop():
     _loop = asyncio.new_event_loop()
     asyncio.set_event_loop(_loop)
     _loop.create_task(_supervise())
+    _loop.create_task(_contact_refresh_loop())
     _loop.run_forever()
 
 
