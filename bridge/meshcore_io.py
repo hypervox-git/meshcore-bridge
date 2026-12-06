@@ -10,6 +10,7 @@
 # access below is defensive (_g helper). Set MESHCORE_DEBUG=True in config to log
 # raw event payloads and confirm the mapping against your node, then tighten.
 import asyncio
+import inspect
 import os
 import threading
 import time
@@ -47,6 +48,10 @@ mc = None             # MeshCore instance
 _gone = None          # asyncio.Event: set when a connected link has been lost for good
 RETRY_MIN = 5         # s, first reconnect delay (doubles on repeated failure)
 RETRY_MAX = 60
+MSG_DRAIN_MAX = 50    # messages pulled per drain before yielding, so a backlog or a
+                      # node that never says NO_MORE_MSGS cannot spin forever
+CHANNEL_MAX_TRIES = 3 # a node that refuses get_channel will refuse it every time; stop
+                      # asking rather than tying up the link on a 20 s timeout a minute
 HOUSEKEEP_S = 60      # contact re-fetch / channel retry. ensure_contacts() only reaches
                       # the node when the list is empty or the node marked it dirty, so
                       # this is nearly always a no-op
@@ -57,6 +62,15 @@ PUBLIC_CHANNEL_SECRET = '8b3387e9c5cdea6ac9e5edbaa115cd72'
 
 last_channels = []    # most recent channel table read off the node (for /api/channels
                       # to answer from while the link is down)
+_channel_tries = 0    # get_channel attempts on this connection
+_draining = False     # a message drain is in flight
+_drain_again = False  # ... and another MESSAGES_WAITING landed while it ran
+
+try:
+    from importlib.metadata import version as _pkg_version
+    MESHCORE_LIB = _pkg_version('meshcore')
+except Exception:
+    MESHCORE_LIB = 'unknown'
 
 
 # ---- helpers -----------------------------------------------------------------
@@ -381,7 +395,8 @@ async def _node_diag():
     an empty contact list, or a channel the node will not report."""
     if mc is None:
         raise RuntimeError('not connected to a node')
-    out = {'contacts': len(getattr(mc, 'contacts', {}) or {}),
+    out = {'lib': MESHCORE_LIB,
+           'contacts': len(getattr(mc, 'contacts', {}) or {}),
            'pending_contacts': len(getattr(mc, 'pending_contacts', {}) or {}),
            'self': dict(getattr(mc, 'self_info', {}) or {})}
     try:
@@ -408,11 +423,14 @@ def node_diag():
 
 
 async def _refresh_channels():
-    global last_channels
+    global last_channels, _channel_tries
+    _channel_tries += 1
     try:
         last_channels = [await _channel_info(0)]
     except Exception as e:
-        print(f"[meshcore] channel 0: {e}")
+        giving_up = _channel_tries >= CHANNEL_MAX_TRIES
+        print(f"[meshcore] channel 0: {e}"
+              + (" - not asking again on this connection" if giving_up else ""))
         last_channels = [{'index': 0, 'name': '', 'hash': None, 'role': 'PRIMARY',
                           'psk_type': 'unknown', 'configured': None, 'error': str(e)}]
     socketio.emit('channels', last_channels, namespace='/')
@@ -434,24 +452,89 @@ async def _housekeeping_loop():
         if mc is None or not state.serial_connected:
             continue
         try:
-            await mc.ensure_contacts(follow=True)
+            await _refresh_contacts()
         except Exception as e:
             print(f"[meshcore] contact refresh: {e}")
-        if not last_channels or last_channels[0].get('configured') is None:
+        if ((not last_channels or last_channels[0].get('configured') is None)
+                and _channel_tries < CHANNEL_MAX_TRIES):
             await _refresh_channels()
+
+
+def _serial_kwargs():
+    """Options for create_serial, filtered to what the installed library accepts.
+
+    Older meshcore releases have no dtr/rts parameters and reject the call outright
+    rather than ignoring them, which takes the bridge down in a reconnect loop. Never
+    pass an option without checking the signature first.
+    """
+    kw = {'auto_reconnect': True, 'max_reconnect_attempts': 10}
+    try:
+        params = inspect.signature(MeshCore.create_serial).parameters
+    except (TypeError, ValueError):
+        params = {}
+    for name, value in (('dtr', SERIAL_DTR), ('rts', SERIAL_RTS)):
+        if value is None:
+            continue
+        if name in params:
+            kw[name] = value
+        else:
+            print(f"[meshcore] meshcore lib {MESHCORE_LIB} has no '{name}' option - "
+                  f"ignoring SERIAL_{name.upper()}")
+    return kw
+
+
+async def _drain_messages(_event=None):
+    """Collect everything the node has queued for us.
+
+    The node decrypts an incoming message, holds it, and raises MESSAGES_WAITING; the
+    client must then ask for each one. The library's start_auto_message_fetching() does
+    that, but it is not in every release and the versions without it fail silently -
+    MESSAGES_WAITING arrives, nothing collects anything, and the Messages tab stays
+    empty while traffic the node has already decrypted goes unread. Draining here
+    depends on nothing but get_msg.
+
+    Each reply is dispatched as a normal event, so _on_chan / _on_dm file it as usual.
+    """
+    global _draining, _drain_again
+    if mc is None:
+        return
+    if _draining:
+        _drain_again = True            # landed mid-drain: go round once more after
+        return
+    _draining = True
+    try:
+        while True:
+            _drain_again = False
+            for _ in range(MSG_DRAIN_MAX):
+                ev = await mc.commands.get_msg()
+                if getattr(ev, 'type', None) not in (EventType.CONTACT_MSG_RECV,
+                                                     EventType.CHANNEL_MSG_RECV):
+                    break              # NO_MORE_MSGS, an error, or no reply
+            if not _drain_again:
+                break
+    except Exception as e:
+        print(f"[meshcore] message drain: {e}")
+    finally:
+        _draining = False
+
+
+async def _refresh_contacts():
+    """ensure_contacts(follow=...) is newer than some installed versions."""
+    try:
+        await mc.ensure_contacts(follow=True)
+    except TypeError:
+        await mc.ensure_contacts()
 
 
 async def _connect_once():
     """One connection attempt. Raises with a human-readable reason on failure."""
-    global mc
+    global mc, _channel_tries
     if not os.path.exists(SERIAL_PORT):
         raise RuntimeError(f"serial port {SERIAL_PORT} not present (node unplugged or re-enumerated? "
                            "check `ls -l /dev/serial/by-id/` and SERIAL_PORT in config.py)")
-    print(f"[meshcore] connecting serial {SERIAL_PORT} ...")
+    print(f"[meshcore] connecting serial {SERIAL_PORT} (meshcore lib {MESHCORE_LIB}) ...")
     # NB: create_serial() returns None (it does not raise) when the node doesn't answer.
-    new = await MeshCore.create_serial(SERIAL_PORT, BAUD_RATE, auto_reconnect=True,
-                                       max_reconnect_attempts=10,
-                                       dtr=SERIAL_DTR, rts=SERIAL_RTS)
+    new = await MeshCore.create_serial(SERIAL_PORT, BAUD_RATE, **_serial_kwargs())
     if new is None:
         raise RuntimeError(f"no response from the node on {SERIAL_PORT} - port busy (another "
                            "process using it?) or not flashed as a SERIAL companion")
@@ -474,19 +557,18 @@ async def _connect_once():
     mc.subscribe(EventType.BATTERY, _on_battery)
     mc.subscribe(EventType.DISCONNECTED, _on_disconnect)
     mc.subscribe(EventType.CONNECTED, _on_connected)
+    mc.subscribe(EventType.MESSAGES_WAITING, _drain_messages)
 
     try:
         await mc.ensure_contacts()      # -> CONTACTS -> _on_contacts fills node_db
     except Exception as e:
         print(f"[meshcore] ensure_contacts: {e}")
     _ingest_contacts()                  # whatever is already in hand
+    _channel_tries = 0
     # The UI's channel list comes from the node, not from an assumption.
     await _refresh_channels()
-    try:
-        await mc.start_auto_message_fetching()
-    except Exception as e:
-        print(f"[meshcore] auto message fetch: {e}")
     _set_connected(True)
+    await _drain_messages()             # anything queued while we were away
 
 
 async def _supervise():

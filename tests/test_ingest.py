@@ -18,10 +18,11 @@ class Ev:
 
 
 class FakeCommands:
-    def __init__(self, channel=None, fail=None, device=None, channels=None):
+    def __init__(self, channel=None, fail=None, device=None, channels=None, queue=None):
         self._channel, self._fail = channel, fail
         self._device = device
         self._channels = channels          # per-slot payloads, for the diagnostics scan
+        self._queue = list(queue or [])    # messages the node is holding for us
         self.asked = []
 
     async def get_channel(self, idx):
@@ -35,16 +36,22 @@ class FakeCommands:
     async def send_device_query(self):
         return Ev(dict(self._device or {}), 'device_info')
 
+    async def get_msg(self):
+        self.msg_calls = getattr(self, 'msg_calls', 0) + 1
+        if self._queue:
+            return self._queue.pop(0)
+        return Ev({}, io.EventType.NO_MORE_MSGS)
+
 
 class FakeMC:
     """Stands in for a connected node: a contact list and a channel table."""
 
     def __init__(self, contacts=None, channel=None, fail=None, device=None,
-                 channels=None, pending=None, self_info=None):
+                 channels=None, pending=None, self_info=None, queue=None):
         self.contacts = contacts or {}
         self.pending_contacts = pending or {}
         self.self_info = self_info or {}
-        self.commands = FakeCommands(channel, fail, device, channels)
+        self.commands = FakeCommands(channel, fail, device, channels, queue)
         self.auto_update_contacts = False
         self.refreshed = 0
         self.subscribed = []
@@ -287,6 +294,126 @@ def test_error_reply_keeps_the_nodes_reason(monkeypatch):
                                                   'code_string': 'unsupported command'}))
     with pytest.raises(RuntimeError, match='unsupported command'):
         asyncio.run(io._channel_info(0))
+
+
+# ---- collecting queued messages ----------------------------------------------
+
+def test_drain_pulls_every_queued_message(quiet, monkeypatch):
+    """The node decrypts a message, holds it, and raises MESSAGES_WAITING - the client
+    has to ask for each one. Relying on the library's auto-fetch failed silently on a
+    version that doesn't have it: the signal arrived and nothing collected anything."""
+    fake = FakeMC({}, queue=[Ev({'channel_idx': 0, 'text': 'Oak: one',
+                                 'sender_timestamp': 1796568000},
+                                io.EventType.CHANNEL_MSG_RECV),
+                             Ev({'channel_idx': 0, 'text': 'Oak: two',
+                                 'sender_timestamp': 1796568001},
+                                io.EventType.CHANNEL_MSG_RECV)])
+
+    # the real library dispatches each reply as an event; mirror that
+    async def get_msg():
+        ev = await FakeCommands.get_msg(fake.commands)
+        if ev.type == io.EventType.CHANNEL_MSG_RECV:
+            io._on_chan(ev)
+        return ev
+
+    fake.commands.get_msg = get_msg
+    monkeypatch.setattr(io, 'mc', fake)
+    asyncio.run(io._drain_messages())
+
+    assert [m['text'] for m in state.message_log] == ['one', 'two']
+    assert fake.commands.msg_calls == 3          # two messages, then NO_MORE_MSGS
+
+
+def test_drain_stops_at_the_cap(quiet, monkeypatch):
+    """A node that never says NO_MORE_MSGS must not spin forever."""
+    endless = Ev({'channel_idx': 0, 'text': 'x: y', 'sender_timestamp': 1},
+                 io.EventType.CHANNEL_MSG_RECV)
+
+    class Endless(FakeCommands):
+        async def get_msg(self):
+            self.msg_calls = getattr(self, 'msg_calls', 0) + 1
+            return endless
+
+    fake = FakeMC({})
+    fake.commands = Endless()
+    monkeypatch.setattr(io, 'mc', fake)
+    monkeypatch.setattr(io, 'MSG_DRAIN_MAX', 5)
+    asyncio.run(io._drain_messages())
+    assert fake.commands.msg_calls == 5
+
+
+def test_drain_survives_a_refusing_node(quiet, monkeypatch):
+    class Angry(FakeCommands):
+        async def get_msg(self):
+            raise RuntimeError('timeout')
+
+    fake = FakeMC({})
+    fake.commands = Angry()
+    monkeypatch.setattr(io, 'mc', fake)
+    asyncio.run(io._drain_messages())            # logged, not raised
+    assert io._draining is False                 # and the guard is released
+
+
+# ---- library compatibility ---------------------------------------------------
+
+def test_serial_kwargs_drops_options_the_library_lacks(monkeypatch):
+    """An older meshcore rejects dtr/rts outright rather than ignoring them, which puts
+    the bridge in a reconnect loop. Check the signature before passing anything."""
+    monkeypatch.setattr(io, 'SERIAL_DTR', False)
+    monkeypatch.setattr(io, 'SERIAL_RTS', False)
+
+    async def old_create(port, baud, auto_reconnect=True, max_reconnect_attempts=10):
+        return None
+
+    monkeypatch.setattr(io.MeshCore, 'create_serial', old_create)
+    assert io._serial_kwargs() == {'auto_reconnect': True, 'max_reconnect_attempts': 10}
+
+    async def new_create(port, baud, auto_reconnect=True, max_reconnect_attempts=10,
+                         dtr=None, rts=None):
+        return None
+
+    monkeypatch.setattr(io.MeshCore, 'create_serial', new_create)
+    assert io._serial_kwargs()['dtr'] is False and io._serial_kwargs()['rts'] is False
+
+
+def test_serial_kwargs_passes_nothing_when_unset(monkeypatch):
+    monkeypatch.setattr(io, 'SERIAL_DTR', None)
+    monkeypatch.setattr(io, 'SERIAL_RTS', None)
+    assert io._serial_kwargs() == {'auto_reconnect': True, 'max_reconnect_attempts': 10}
+
+
+def test_contact_refresh_falls_back_when_follow_is_unsupported(monkeypatch):
+    calls = []
+
+    class Old(FakeMC):
+        async def ensure_contacts(self, *a, **k):
+            calls.append(k)
+            if k:
+                raise TypeError("unexpected keyword argument 'follow'")
+
+    monkeypatch.setattr(io, 'mc', Old({}))
+    asyncio.run(io._refresh_contacts())
+    assert calls == [{'follow': True}, {}]
+
+
+def test_channel_retry_gives_up(monkeypatch):
+    """A node that refuses get_channel refuses it every time; each attempt costs a long
+    timeout on the one serial link, so stop after a few."""
+    monkeypatch.setattr(io.socketio, 'emit', lambda *a, **k: None)
+    monkeypatch.setattr(io, 'mc', FakeMC({}, fail='no reply'))
+    monkeypatch.setattr(io, '_channel_tries', 0)
+    monkeypatch.setattr(io, 'HOUSEKEEP_S', 0)
+    state.serial_connected = True
+
+    async def cycles():
+        task = asyncio.ensure_future(io._housekeeping_loop())
+        for _ in range(40):
+            await asyncio.sleep(0)
+        task.cancel()
+
+    asyncio.run(cycles())
+    state.serial_connected = False
+    assert io._channel_tries == io.CHANNEL_MAX_TRIES
 
 
 # ---- node diagnostics --------------------------------------------------------
