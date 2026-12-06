@@ -37,6 +37,14 @@ class FakeMC:
         self.commands = FakeCommands(channel, fail)
         self.auto_update_contacts = False
         self.refreshed = 0
+        self.subscribed = []
+
+    def subscribe(self, etype, cb, attribute_filters=None):
+        self.subscribed.append(etype)
+        return object()
+
+    async def start_auto_message_fetching(self):
+        return None
 
     def get_contact_by_key_prefix(self, prefix):
         for key, c in self.contacts.items():
@@ -132,15 +140,18 @@ def test_new_contact_keeps_its_position(quiet, monkeypatch):
     assert state.node_db['!57dc03b6']['lat'] == 51.481449
 
 
-def test_refresh_loop_only_asks_while_connected(monkeypatch):
-    fake = FakeMC({})
+def test_housekeeping_only_asks_while_connected(monkeypatch):
+    fake = FakeMC({}, channel={'channel_name': 'public', 'channel_secret': PUBLIC_SECRET,
+                               'channel_hash': '8b'})
     monkeypatch.setattr(io, 'mc', fake)
-    monkeypatch.setattr(io, 'CONTACT_REFRESH_S', 0)
+    monkeypatch.setattr(io, 'HOUSEKEEP_S', 0)
+    monkeypatch.setattr(io, 'last_channels', [{'index': 0, 'configured': True}])
+    monkeypatch.setattr(io.socketio, 'emit', lambda *a, **k: None)
 
     async def run_one_cycle():
-        task = asyncio.ensure_future(io._contact_refresh_loop())
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
+        task = asyncio.ensure_future(io._housekeeping_loop())
+        for _ in range(4):
+            await asyncio.sleep(0)
         task.cancel()
 
     state.serial_connected = False
@@ -150,6 +161,54 @@ def test_refresh_loop_only_asks_while_connected(monkeypatch):
     state.serial_connected = True
     asyncio.run(run_one_cycle())
     assert fake.refreshed >= 1
+    assert fake.commands.asked == []       # channel already known: not re-asked
+    state.serial_connected = False
+
+
+def test_housekeeping_retries_an_unanswered_channel(monkeypatch):
+    fake = FakeMC({}, channel={'channel_name': 'public', 'channel_secret': PUBLIC_SECRET,
+                               'channel_hash': '8b'})
+    monkeypatch.setattr(io, 'mc', fake)
+    monkeypatch.setattr(io, 'HOUSEKEEP_S', 0)
+    monkeypatch.setattr(io, 'last_channels', [{'index': 0, 'configured': None}])
+    monkeypatch.setattr(io.socketio, 'emit', lambda *a, **k: None)
+    state.serial_connected = True
+
+    async def run_one_cycle():
+        task = asyncio.ensure_future(io._housekeeping_loop())
+        for _ in range(6):
+            await asyncio.sleep(0)
+        task.cancel()
+
+    asyncio.run(run_one_cycle())
+    state.serial_connected = False
+    assert fake.commands.asked == [0]      # asked again after the node stayed silent
+    assert io.last_channels[0]['configured'] is True
+
+
+def test_connect_subscribes_reads_channels_and_leaves_auto_updates_off(quiet, monkeypatch):
+    """mc.auto_update_contacts re-fetches the whole contact list on every advert. On one
+    serial link those fetches collide with each other and with ordinary commands: the
+    node ended up with no contacts at all and get_channel answered ERROR. Connect must
+    subscribe to CONTACTS and read the channel table without turning that on."""
+    fake = FakeMC({OAK['public_key']: OAK},
+                  channel={'channel_name': 'public', 'channel_secret': PUBLIC_SECRET,
+                           'channel_hash': '8b'})
+    monkeypatch.setattr(io.os.path, 'exists', lambda p: True)
+
+    async def fake_create(*a, **k):
+        return fake
+
+    monkeypatch.setattr(io.MeshCore, 'create_serial', fake_create)
+    asyncio.run(io._connect_once())
+
+    assert fake.auto_update_contacts is False
+    assert io.EventType.CONTACTS in fake.subscribed
+    assert io.EventType.CHANNEL_MSG_RECV in fake.subscribed
+    assert fake.commands.asked == [0]                  # the node's own channel table
+    assert io.last_channels[0]['configured'] is True
+    assert state.node_db['!57dc03b6']['name'] == 'OAK RPTR'   # contacts in hand at connect
+    assert state.serial_connected is True
     state.serial_connected = False
 
 

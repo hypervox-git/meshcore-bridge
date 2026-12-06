@@ -34,8 +34,9 @@ mc = None             # MeshCore instance
 _gone = None          # asyncio.Event: set when a connected link has been lost for good
 RETRY_MIN = 5         # s, first reconnect delay (doubles on repeated failure)
 RETRY_MAX = 60
-CONTACT_REFRESH_S = 300   # safety-net contact re-fetch; only reaches the node when the
-                          # list is marked dirty, so it costs nothing while idle
+HOUSEKEEP_S = 60      # contact re-fetch / channel retry. ensure_contacts() only reaches
+                      # the node when the list is empty or the node marked it dirty, so
+                      # this is nearly always a no-op
 
 # MeshCore's well-known public-channel key. A channel holding this secret is the
 # public channel; one holding all zeros is not configured at all.
@@ -374,16 +375,20 @@ async def _refresh_channels():
 
 # ---- async loop --------------------------------------------------------------
 
-async def _contact_refresh_loop():
-    """Safety net behind the CONTACTS event: re-fetch the list when the node has marked
-    it dirty (an advert from an unknown node does that). A no-op otherwise."""
+async def _housekeeping_loop():
+    """Re-fetch the contact list when it is empty or the node has marked it dirty, and
+    re-ask for the channel table if the node did not answer last time. Both are no-ops
+    once they have succeeded and nothing has changed."""
     while True:
-        await asyncio.sleep(CONTACT_REFRESH_S)
+        await asyncio.sleep(HOUSEKEEP_S)
+        if mc is None or not state.serial_connected:
+            continue
         try:
-            if mc is not None and state.serial_connected:
-                await mc.ensure_contacts(follow=True)
+            await mc.ensure_contacts(follow=True)
         except Exception as e:
             print(f"[meshcore] contact refresh: {e}")
+        if not last_channels or last_channels[0].get('configured') is None:
+            await _refresh_channels()
 
 
 async def _connect_once():
@@ -401,9 +406,11 @@ async def _connect_once():
                            "process using it?) or not flashed as a SERIAL companion")
     mc = new
     iface_ref[0] = mc
-    # An advert from a node whose details have changed marks the contact list dirty;
-    # let the library re-fetch it, which lands as a CONTACTS event below.
-    mc.auto_update_contacts = True
+    # NB: deliberately NOT mc.auto_update_contacts = True. That re-fetches the whole
+    # contact list on every advert, and on one serial link those fetches collide with
+    # each other and with ordinary commands - it left the node with no contacts at all
+    # and made get_channel answer ERROR. The CONTACTS subscription below plus the
+    # dirty-only refresh in _housekeeping_loop cover the same ground without the storm.
 
     if MESHCORE_DEBUG:
         mc.subscribe(None, _on_any)
@@ -465,7 +472,7 @@ def _run_loop():
     _loop = asyncio.new_event_loop()
     asyncio.set_event_loop(_loop)
     _loop.create_task(_supervise())
-    _loop.create_task(_contact_refresh_loop())
+    _loop.create_task(_housekeeping_loop())
     _loop.run_forever()
 
 
