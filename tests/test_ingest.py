@@ -151,6 +151,45 @@ def test_contact_ingest_writes_the_file_once(quiet, monkeypatch):
     assert len(state.node_db) == 2 and len(saves) == 1
 
 
+def test_next_contact_lands_without_waiting_for_the_terminator(quiet, monkeypatch):
+    """The contact list is a stream of NEXT_CONTACT frames closed by a CONTACT_END, and
+    only CONTACT_END makes the library raise CONTACTS and fill mc.contacts. The node
+    here never sends it, so waiting for CONTACTS left every node a bare public key."""
+    saves = []
+    monkeypatch.setattr(state, 'save_json', lambda p, d: saves.append(p))
+    monkeypatch.setattr(io, 'mc', FakeMC({}))
+    monkeypatch.setattr(io, '_loop', None)          # no loop: save immediately
+    io._on_next_contact(Ev(OAK, 'next_contact'))
+    io._on_next_contact(Ev(NOX, 'next_contact'))
+
+    assert state.node_db['!57dc03b6']['name'] == 'OAK RPTR'
+    assert state.node_db['!57dc03b6']['lat'] == 51.481449
+    assert state.node_db['!c6e2f790']['name'] == 'Nox Solar Repeater'
+    assert len(saves) == 2
+
+
+def test_contact_burst_is_coalesced_into_one_save(quiet, monkeypatch):
+    """A contact list is tens of frames back to back; the node DB is on an SD card."""
+    saves, timers = [], []
+    monkeypatch.setattr(state, 'save_json', lambda p, d: saves.append(p))
+    monkeypatch.setattr(io, 'mc', FakeMC({}))
+
+    class Loop:
+        def call_later(self, delay, fn):
+            timers.append(fn)
+            handle = type('H', (), {'cancel': lambda s: timers.remove(fn)})()
+            return handle
+
+    monkeypatch.setattr(io, '_loop', Loop())
+    monkeypatch.setattr(io, '_flush_handle', None)
+    for _ in range(10):
+        io._on_next_contact(Ev(OAK, 'next_contact'))
+    assert saves == []                  # nothing written during the burst
+    assert len(timers) == 1             # one pending flush, not ten
+    timers[0]()
+    assert len(saves) == 1
+
+
 def test_new_contact_keeps_its_position(quiet, monkeypatch):
     monkeypatch.setattr(io, 'mc', FakeMC({}))
     io._on_contact(Ev(OAK, 'new_contact'))

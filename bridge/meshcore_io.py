@@ -27,6 +27,19 @@ except Exception:
 # auto-reset line: the node reboots every time the bridge (re)connects. Set
 # SERIAL_DTR/SERIAL_RTS = False in config.py to hold them low and stop that. Left as
 # None the library picks, and retries with DTR asserted if the node stays silent.
+# MESHCORE_TRACE turns on the library's own debug log: every frame sent and received,
+# in hex. That is the only way to tell "the node never replied" from "the reply arrived
+# and could not be parsed". It is a firehose - leave it off unless chasing exactly that.
+try:
+    from config import MESHCORE_TRACE
+except Exception:
+    MESHCORE_TRACE = False
+
+if MESHCORE_TRACE:
+    import logging
+    logging.basicConfig(level=logging.INFO)
+    logging.getLogger('meshcore').setLevel(logging.DEBUG)
+
 try:
     from config import SERIAL_DTR
 except Exception:
@@ -65,6 +78,7 @@ PUBLIC_CHANNEL_SECRET = '8b3387e9c5cdea6ac9e5edbaa115cd72'
 last_channels = []    # most recent channel table read off the node (for /api/channels
                       # to answer from while the link is down)
 _channel_tries = 0    # get_channel attempts on this connection
+_flush_handle = None  # pending coalesced node_db save
 _draining = False     # a message drain is in flight
 _drain_again = False  # ... and another MESSAGES_WAITING landed while it ran
 
@@ -331,6 +345,38 @@ def _ingest_contacts(items=None):
         print(f"[meshcore] contact ingest error: {e}")
 
 
+def _on_next_contact(event):
+    """One contact out of the node's contact list.
+
+    The list arrives as a stream of NEXT_CONTACT frames followed by a CONTACT_END, and
+    only CONTACT_END makes the library raise CONTACTS and fill mc.contacts. A node whose
+    CONTACT_END never arrives therefore leaves mc.contacts empty however many contacts
+    it just sent - which is why every node showed up as a bare public key with no name
+    or position. Each frame carries everything we need, so take it as it comes and don't
+    wait for the terminator.
+    """
+    p = event.payload or {}
+    nid = _node_id(p)
+    loc = _loc(p)
+    _publish_node(nid, name=_g(p, 'adv_name', 'name'),
+                  hw=_g(p, 'type', 'contact_type'),
+                  lat=loc[0] if loc else None, lon=loc[1] if loc else None,
+                  save=False)
+    _schedule_nodedb_save()
+
+
+def _schedule_nodedb_save(delay=2.0):
+    """Coalesce a burst of contact writes into one file write (the node DB lives on the
+    Pi's SD card, and a contact list is tens of entries at a time)."""
+    global _flush_handle
+    if _loop is None:
+        state.save_node_db()
+        return
+    if _flush_handle is not None:
+        _flush_handle.cancel()
+    _flush_handle = _loop.call_later(delay, state.save_node_db)
+
+
 def _on_contacts(event):
     """The node's contact list arrived.
 
@@ -568,6 +614,7 @@ async def _connect_once():
     mc.subscribe(EventType.CHANNEL_MSG_RECV, _on_chan)
     mc.subscribe(EventType.ADVERTISEMENT, _on_advert)
     mc.subscribe(EventType.NEW_CONTACT, _on_contact)
+    mc.subscribe(EventType.NEXT_CONTACT, _on_next_contact)
     mc.subscribe(EventType.CONTACTS, _on_contacts)
     mc.subscribe(EventType.TELEMETRY_RESPONSE, _on_telemetry)
     mc.subscribe(EventType.BATTERY, _on_battery)

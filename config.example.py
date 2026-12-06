@@ -10,6 +10,10 @@ BAUD_RATE       = 115200
 #               via its serial CLI (no discovery/traceroute/remote polling).
 SERIAL_MODE     = "auto"
 MESHCORE_DEBUG  = False        # True logs raw event payloads (use to confirm field mapping)
+# True also turns on the meshcore library's own frame-level debug log: every frame sent
+# and received, in hex. Tells "the node never replied" apart from "the reply arrived and
+# could not be parsed". A firehose - turn it on only while chasing that question.
+MESHCORE_TRACE  = False
 # Opening the port asserts DTR and RTS, which pulses an ESP32 board's auto-reset line:
 # the node reboots every time the bridge connects or reconnects. Set both to False to
 # hold them low and leave the node running. None = let the library decide (it retries
