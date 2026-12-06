@@ -64,6 +64,8 @@ RETRY_MIN = 5         # s, first reconnect delay (doubles on repeated failure)
 RETRY_MAX = 60
 MSG_DRAIN_MAX = 50    # messages pulled per drain before yielding, so a backlog or a
                       # node that never says NO_MORE_MSGS cannot spin forever
+CHANNEL_SCAN = 8      # slots read when listing the node's channel table (it reports
+                      # max_channels 40, but channels in practice sit in the low slots)
 DIAG_STEP_S = 8       # per-command bound in /api/node: one unsupported command costs a
                       # ~20 s timeout, and three of those sank the whole report
 CHANNEL_MAX_TRIES = 3 # a node that refuses get_channel will refuse it every time; stop
@@ -536,11 +538,30 @@ def node_diag(scan_channels=2):
     return _run(_node_diag(scan_channels), timeout=DIAG_STEP_S * (scan_channels + 2))
 
 
+async def _channel_list():
+    """Every channel the node actually holds, plus slot 0 whether or not it is set.
+
+    The Messages tab builds its threads from this. Listing only channel 0 - what this
+    did until Dec 2026 - meant a channel the node holds appeared as an unnamed
+    '[n] channel' and only once a message happened to arrive on it.
+    """
+    out = []
+    for i in range(max(CHANNEL_SCAN, 1)):
+        ch = await _channel_info(i)      # a slot the node won't report ends the scan
+        if ch['configured'] or i == 0:
+            out.append(ch)
+    return out
+
+
+def channel_list():
+    return _run(_channel_list(), timeout=DIAG_STEP_S * 4)
+
+
 async def _refresh_channels():
     global last_channels, _channel_tries
     _channel_tries += 1
     try:
-        last_channels = [await _channel_info(0)]
+        last_channels = await _channel_list()
     except Exception as e:
         giving_up = _channel_tries >= CHANNEL_MAX_TRIES
         print(f"[meshcore] channel 0: {e}"

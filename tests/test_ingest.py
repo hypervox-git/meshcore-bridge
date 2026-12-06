@@ -211,6 +211,7 @@ def test_housekeeping_only_asks_while_connected(monkeypatch):
                                'channel_hash': '8b'})
     monkeypatch.setattr(io, 'mc', fake)
     monkeypatch.setattr(io, 'HOUSEKEEP_S', 0)
+    monkeypatch.setattr(io, 'CHANNEL_SCAN', 1)
     monkeypatch.setattr(io, 'last_channels', [{'index': 0, 'configured': True}])
     monkeypatch.setattr(io.socketio, 'emit', lambda *a, **k: None)
 
@@ -236,6 +237,7 @@ def test_housekeeping_retries_an_unanswered_channel(monkeypatch):
                                'channel_hash': '8b'})
     monkeypatch.setattr(io, 'mc', fake)
     monkeypatch.setattr(io, 'HOUSEKEEP_S', 0)
+    monkeypatch.setattr(io, 'CHANNEL_SCAN', 1)
     monkeypatch.setattr(io, 'last_channels', [{'index': 0, 'configured': None}])
     monkeypatch.setattr(io.socketio, 'emit', lambda *a, **k: None)
     state.serial_connected = True
@@ -261,6 +263,7 @@ def test_connect_subscribes_reads_channels_and_leaves_auto_updates_off(quiet, mo
                   channel={'channel_name': 'public', 'channel_secret': PUBLIC_SECRET,
                            'channel_hash': '8b'})
     monkeypatch.setattr(io.os.path, 'exists', lambda p: True)
+    monkeypatch.setattr(io, 'CHANNEL_SCAN', 1)
 
     async def fake_create(*a, **k):
         return fake
@@ -279,6 +282,28 @@ def test_connect_subscribes_reads_channels_and_leaves_auto_updates_off(quiet, mo
 
 
 # ---- channels ----------------------------------------------------------------
+
+def test_channel_list_returns_every_configured_slot(monkeypatch):
+    """A channel the node holds has to reach the UI's channel list, or its thread shows
+    up unnamed and only when a message happens to arrive on it."""
+    slots = [{'channel_name': 'Public', 'channel_secret': PUBLIC_SECRET},
+             {'channel_name': 'Ironhorse', 'channel_secret': bytes.fromhex(KEY)},
+             dict(EMPTY_SLOT), dict(EMPTY_SLOT)]
+    monkeypatch.setattr(io, 'mc', FakeMC({}, channels=slots))
+    monkeypatch.setattr(io, 'CHANNEL_SCAN', 4)
+    chans = asyncio.run(io._channel_list())
+
+    assert [c['index'] for c in chans] == [0, 1]        # empty slots left out
+    assert [c['name'] for c in chans] == ['Public', 'Ironhorse']
+    assert chans[1]['hash'] == '57' and chans[1]['psk_type'] == 'custom'
+
+
+def test_channel_list_keeps_slot_0_even_when_unset(monkeypatch):
+    monkeypatch.setattr(io, 'mc', FakeMC({}, channels=[dict(EMPTY_SLOT) for _ in range(4)]))
+    monkeypatch.setattr(io, 'CHANNEL_SCAN', 4)
+    chans = asyncio.run(io._channel_list())
+    assert [c['index'] for c in chans] == [0] and chans[0]['configured'] is False
+
 
 def test_public_channel_is_reported_as_configured(monkeypatch):
     monkeypatch.setattr(io, 'mc', FakeMC(channel={'channel_name': 'public',
@@ -642,7 +667,8 @@ def test_api_channels_reports_the_nodes_table(monkeypatch):
     monkeypatch.setattr(io, 'mc', FakeMC(channel={'channel_name': 'public',
                                                   'channel_secret': PUBLIC_SECRET,
                                                   'channel_hash': '8b'}))
-    monkeypatch.setattr(io, 'channel_info', lambda idx=0: asyncio.run(io._channel_info(idx)))
+    monkeypatch.setattr(io, 'CHANNEL_SCAN', 1)
+    monkeypatch.setattr(io, 'channel_list', lambda: asyncio.run(io._channel_list()))
     with app.test_client() as c:
         data = c.get('/api/channels').get_json()
     assert data[0]['configured'] is True and data[0]['name'] == 'public'
@@ -653,7 +679,7 @@ def test_api_channels_falls_back_to_the_cache(monkeypatch):
     from bridge.extensions import app
     cached = [{'index': 0, 'name': 'public', 'configured': True}]
     monkeypatch.setattr(io, 'last_channels', cached)
-    monkeypatch.setattr(io, 'channel_info', lambda idx=0: (_ for _ in ()).throw(RuntimeError('loop not started')))
+    monkeypatch.setattr(io, 'channel_list', lambda: (_ for _ in ()).throw(RuntimeError('loop not started')))
     with app.test_client() as c:
         assert c.get('/api/channels').get_json() == cached
 

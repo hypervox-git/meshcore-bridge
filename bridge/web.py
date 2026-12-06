@@ -428,7 +428,7 @@ def api_channels():
     # of one that cannot carry public messages at all. 'configured' carries that: False
     # = no secret on the node, None = the node did not answer.
     try:
-        return jsonify([mc.channel_info(0)])
+        return jsonify(mc.channel_list())
     except Exception as e:
         if mc.last_channels:
             return jsonify(mc.last_channels)
