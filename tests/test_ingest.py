@@ -5,6 +5,7 @@
 # reader.py), which is the point: the handlers were written against guessed field names
 # and nothing caught the difference.
 import asyncio
+import hashlib
 
 import pytest
 
@@ -29,12 +30,21 @@ class FakeCommands:
         self.asked.append(idx)
         if self._fail:
             raise RuntimeError(self._fail)
-        if self._channels is not None:
-            return Ev(dict(self._channels[idx], channel_idx=idx), 'channel_info')
-        return Ev(dict(self._channel or {}, channel_idx=idx), 'channel_info')
+        raw = self._channels[idx] if self._channels is not None else (self._channel or {})
+        p = dict(raw, channel_idx=idx)
+        # the library's reader derives this from the stored secret; mirror it
+        p.setdefault('channel_hash',
+                     hashlib.sha256(p.get('channel_secret') or b'').hexdigest()[:2])
+        return Ev(p, 'channel_info')
 
     async def send_device_query(self):
         return Ev(dict(self._device or {}), 'device_info')
+
+    async def set_channel(self, idx, name, secret=None):
+        self.written = (idx, name, secret)
+        if self._channels is not None:          # make the read-back reflect the write
+            self._channels[idx] = {'channel_name': name, 'channel_secret': secret}
+        return Ev({}, io.EventType.OK)
 
     async def get_msg(self):
         self.msg_calls = getattr(self, 'msg_calls', 0) + 1
@@ -453,6 +463,88 @@ def test_channel_retry_gives_up(monkeypatch):
     asyncio.run(cycles())
     state.serial_connected = False
     assert io._channel_tries == io.CHANNEL_MAX_TRIES
+
+
+# ---- writing a channel -------------------------------------------------------
+
+EMPTY_SLOT = {'channel_name': '', 'channel_secret': b'\x00' * 16}
+KEY = '517de43911cb9ff1b23aef00b040aadb'
+
+
+def _writable(slots=None):
+    return FakeMC({}, channels=slots or [dict(EMPTY_SLOT) for _ in range(4)])
+
+
+def test_set_channel_writes_and_reads_back(monkeypatch):
+    fake = _writable()
+    monkeypatch.setattr(io, 'mc', fake)
+    written = asyncio.run(io._set_channel(1, 'Ironhorse', KEY))
+
+    assert fake.commands.written[:2] == (1, 'Ironhorse')
+    assert fake.commands.written[2] == bytes.fromhex(KEY)   # our key, not a derived one
+    assert written['configured'] is True and written['name'] == 'Ironhorse'
+    assert written['hash'] == '57'                          # sha256(key)[0], verified
+
+
+def test_hash_name_is_refused_because_the_node_would_drop_the_key(monkeypatch):
+    """set_channel replaces the secret with sha256(name) when the name starts with '#'.
+    Writing a private key under such a name would quietly make the channel readable by
+    anyone who guesses the name."""
+    monkeypatch.setattr(io, 'mc', _writable())
+    with pytest.raises(ValueError, match='derive its key from the name'):
+        asyncio.run(io._set_channel(1, '#Ironhorse', KEY))
+
+
+def test_occupied_slot_needs_force(monkeypatch):
+    slots = [dict(EMPTY_SLOT) for _ in range(4)]
+    slots[1] = {'channel_name': 'somerset', 'channel_secret': b'\x11' * 16}
+    fake = _writable(slots)
+    monkeypatch.setattr(io, 'mc', fake)
+
+    with pytest.raises(ValueError, match="already holds 'somerset'"):
+        asyncio.run(io._set_channel(1, 'Ironhorse', KEY))
+    assert not hasattr(fake.commands, 'written')            # nothing was sent
+
+    asyncio.run(io._set_channel(1, 'Ironhorse', KEY, force=True))
+    assert fake.commands.written[0] == 1
+
+
+def test_bad_keys_are_refused(monkeypatch):
+    monkeypatch.setattr(io, 'mc', _writable())
+    for key, msg in [('00' * 16, 'all zeros'), ('abcd', '32 hex'), ('zz' * 16, 'hexadecimal')]:
+        with pytest.raises(ValueError, match=msg):
+            asyncio.run(io._set_channel(1, 'Ironhorse', key))
+    with pytest.raises(ValueError, match='needs a name'):
+        asyncio.run(io._set_channel(1, '  ', KEY))
+
+
+def test_read_back_mismatch_is_not_reported_as_success(monkeypatch):
+    """The node's ack is not proof the key landed - the table is."""
+    fake = FakeMC({}, channels=[dict(EMPTY_SLOT) for _ in range(4)])
+
+    async def lying_set_channel(idx, name, secret=None):
+        fake.commands._channels[idx] = {'channel_name': name,
+                                        'channel_secret': b'\x99' * 16}   # not ours
+        return Ev({}, io.EventType.OK)
+
+    fake.commands.set_channel = lying_set_channel
+    monkeypatch.setattr(io, 'mc', fake)
+    with pytest.raises(RuntimeError, match='read-back mismatch'):
+        asyncio.run(io._set_channel(1, 'Ironhorse', KEY))
+
+
+def test_api_post_channel(monkeypatch):
+    from bridge import web  # noqa: F401 — registers the routes
+    from bridge.extensions import app
+    monkeypatch.setattr(io, 'mc', _writable())
+    monkeypatch.setattr(io, 'set_channel',
+                        lambda i, n, k, f=False: asyncio.run(io._set_channel(i, n, k, f)))
+    with app.test_client() as c:
+        r = c.post('/api/channels', json={'index': 1, 'name': 'Ironhorse', 'key': KEY})
+        assert r.get_json()['channel']['hash'] == '57'
+
+        bad = c.post('/api/channels', json={'index': 1, 'name': 'X', 'key': 'nope'})
+        assert bad.status_code == 400 and 'hex' in bad.get_json()['error']
 
 
 # ---- node diagnostics --------------------------------------------------------

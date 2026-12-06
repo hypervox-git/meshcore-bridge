@@ -10,6 +10,7 @@
 # access below is defensive (_g helper). Set MESHCORE_DEBUG=True in config to log
 # raw event payloads and confirm the mapping against your node, then tighten.
 import asyncio
+import hashlib
 import inspect
 import os
 import threading
@@ -439,6 +440,63 @@ def channel_info(idx=0):
 def _err(e):
     """str() of a TimeoutError is empty, which makes for a report that says nothing."""
     return str(e) or e.__class__.__name__
+
+
+async def _set_channel(idx, name, secret_hex, force=False):
+    """Write a channel to the node, then read it back to prove it landed.
+
+    Two things this refuses rather than does:
+
+    - A name starting with '#'. The library replaces the supplied secret with
+      sha256(name) for those, which is how MeshCore's public #hashtag channels work -
+      so a private key passed with such a name is silently dropped and the channel
+      becomes readable by anyone who can guess the name.
+    - Overwriting a slot that already holds a channel, unless force is set. The node's
+      channel table is the only copy of those keys.
+    """
+    if mc is None:
+        raise RuntimeError('not connected to a node')
+    idx = int(idx)
+    name = (name or '').strip()
+    if not name:
+        raise ValueError('channel needs a name')
+    if name.startswith('#'):
+        raise ValueError("a name starting with '#' makes the node derive its key from "
+                         "the name and discard the one given - use a name without it")
+    try:
+        key = bytes.fromhex((secret_hex or '').strip())
+    except ValueError:
+        raise ValueError('key must be hexadecimal')
+    if len(key) != 16:
+        raise ValueError('key must be 32 hex characters (16 bytes)')
+    if not any(key):
+        raise ValueError('key must not be all zeros')
+
+    current = await _channel_info(idx)
+    if current.get('configured') and not force:
+        raise ValueError(f"channel {idx} already holds "
+                         f"'{current.get('name') or 'an unnamed channel'}' - "
+                         f"pass force to overwrite it")
+
+    ev = await mc.commands.set_channel(idx, name, key)
+    if getattr(ev, 'type', None) == EventType.ERROR:
+        p = getattr(ev, 'payload', None) or {}
+        raise RuntimeError("node refused the write: "
+                           f"{p.get('code_string') or p.get('error_code') or 'error'}")
+
+    written = await _channel_info(idx)      # the ack is not proof; the table is
+    expect = hashlib.sha256(key).hexdigest()[:2]
+    if written.get('hash') != expect:
+        raise RuntimeError(f"read-back mismatch: node reports hash {written.get('hash')}, "
+                           f"expected {expect} for this key")
+    print(f"[meshcore] channel {idx} set to '{name}' (hash {expect})")
+    if idx == 0:
+        await _refresh_channels()
+    return written
+
+
+def set_channel(idx, name, secret_hex, force=False):
+    return _run(_set_channel(idx, name, secret_hex, force), timeout=DIAG_STEP_S * 4)
 
 
 async def _node_diag(scan_channels=2):

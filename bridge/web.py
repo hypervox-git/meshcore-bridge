@@ -436,6 +436,20 @@ def api_channels():
                          "psk_type": "unknown", "configured": None, "error": str(e)}])
 
 
+@app.route("/api/channels", methods=["POST"])
+def api_set_channel():
+    # Body: {"index": 1, "name": "Ironhorse", "key": "<32 hex>", "force": false}
+    # Refuses a '#' name (the node would derive its own key and drop this one) and an
+    # occupied slot without force. Reads the channel back before reporting success.
+    d = request.get_json(silent=True) or {}
+    try:
+        written = mc.set_channel(d.get("index"), d.get("name"), d.get("key"),
+                                 bool(d.get("force")))
+        return jsonify({"ok": True, "channel": written})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e) or repr(e)}), 400
+
+
 @app.route("/api/node")
 def api_node():
     # What the node says about itself: firmware and protocol version, channel slots and
