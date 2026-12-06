@@ -10,6 +10,12 @@ BAUD_RATE       = 115200
 #               via its serial CLI (no discovery/traceroute/remote polling).
 SERIAL_MODE     = "auto"
 MESHCORE_DEBUG  = False        # True logs raw event payloads (use to confirm field mapping)
+# Opening the port asserts DTR and RTS, which pulses an ESP32 board's auto-reset line:
+# the node reboots every time the bridge connects or reconnects. Set both to False to
+# hold them low and leave the node running. None = let the library decide (it retries
+# with DTR asserted if the node stays silent), which is the old behaviour.
+SERIAL_DTR      = None
+SERIAL_RTS      = None
 MQTT_BROKER     = "127.0.0.1"
 MQTT_PORT       = 1883
 MQTT_TOPIC      = "meshcore"

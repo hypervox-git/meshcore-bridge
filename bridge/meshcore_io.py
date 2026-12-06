@@ -22,6 +22,19 @@ try:
 except Exception:
     MESHCORE_DEBUG = False
 
+# Opening a serial port asserts DTR and RTS by default, which pulses an ESP32 board's
+# auto-reset line: the node reboots every time the bridge (re)connects. Set
+# SERIAL_DTR/SERIAL_RTS = False in config.py to hold them low and stop that. Left as
+# None the library picks, and retries with DTR asserted if the node stays silent.
+try:
+    from config import SERIAL_DTR
+except Exception:
+    SERIAL_DTR = None
+try:
+    from config import SERIAL_RTS
+except Exception:
+    SERIAL_RTS = None
+
 from bridge import state
 from bridge.state import node_db, update_node_db, append_message, iface_ref
 from bridge.extensions import socketio
@@ -337,8 +350,12 @@ async def _channel_info(idx=0):
     ev = await mc.commands.get_channel(int(idx))
     p = getattr(ev, 'payload', None) or {}
     if 'channel_secret' not in p:
+        # An ERROR reply carries a code and often a string for it; without them the
+        # reason for the refusal is lost and 'EventType.ERROR' is all anyone sees.
+        detail = p.get('code_string') or p.get('reason') or p.get('error_code')
         raise RuntimeError(f"node did not return channel {idx} "
-                           f"({getattr(ev, 'type', 'no reply')})")
+                           f"({getattr(ev, 'type', 'no reply')}"
+                           + (f": {detail}" if detail is not None else '') + ")")
     secret = _secret_hex(p.get('channel_secret'))
     public = secret == PUBLIC_CHANNEL_SECRET
     configured = bool(secret.strip('0'))
@@ -355,6 +372,39 @@ def channel_info(idx=0):
     """Sync wrapper for Flask threads. Never call this from the asyncio loop itself -
     _run would wait on the loop it is running in."""
     return _run(_channel_info(idx))
+
+
+async def _node_diag():
+    """Everything the node will say about itself, in one request: firmware and its
+    protocol version, how many channel slots it has and what is in them, and how many
+    contacts it holds. For working out why something is missing upstream of the UI -
+    an empty contact list, or a channel the node will not report."""
+    if mc is None:
+        raise RuntimeError('not connected to a node')
+    out = {'contacts': len(getattr(mc, 'contacts', {}) or {}),
+           'pending_contacts': len(getattr(mc, 'pending_contacts', {}) or {}),
+           'self': dict(getattr(mc, 'self_info', {}) or {})}
+    try:
+        ev = await mc.commands.send_device_query()
+        out['device'] = dict(getattr(ev, 'payload', None) or {})
+    except Exception as e:
+        out['device'] = {'error': str(e)}
+    slots = out['device'].get('max_channels')
+    try:
+        slots = int(slots)
+    except (TypeError, ValueError):
+        slots = 1                      # firmware too old to say: at least ask for ch 0
+    out['channels'] = []
+    for i in range(min(max(slots, 1), 8)):
+        try:
+            out['channels'].append(await _channel_info(i))
+        except Exception as e:
+            out['channels'].append({'index': i, 'error': str(e)})
+    return out
+
+
+def node_diag():
+    return _run(_node_diag(), timeout=30)
 
 
 async def _refresh_channels():
@@ -400,7 +450,8 @@ async def _connect_once():
     print(f"[meshcore] connecting serial {SERIAL_PORT} ...")
     # NB: create_serial() returns None (it does not raise) when the node doesn't answer.
     new = await MeshCore.create_serial(SERIAL_PORT, BAUD_RATE, auto_reconnect=True,
-                                       max_reconnect_attempts=10)
+                                       max_reconnect_attempts=10,
+                                       dtr=SERIAL_DTR, rts=SERIAL_RTS)
     if new is None:
         raise RuntimeError(f"no response from the node on {SERIAL_PORT} - port busy (another "
                            "process using it?) or not flashed as a SERIAL companion")

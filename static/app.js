@@ -674,6 +674,7 @@ const API_ENDPOINTS=[
   {method:'POST',path:'/api/lora',desc:'Update LoRa config (releases + reacquires the serial port). Body: {region, modem_preset, hop_limit, tx_power, tx_enabled, sx126x_rx_boosted_gain, ignore_mqtt, use_preset}'},
   {method:'GET',path:'/api/security',desc:'Security assessment with score and recommendations'},
   {method:'GET',path:'/api/channels',desc:"The node's channel table: name, hash, and whether a secret is stored (configured false = the node cannot carry messages on it)"},
+  {method:'GET',path:'/api/node',desc:'Node diagnostics: firmware and protocol version, every channel slot, contact and pending-contact counts'},
   {method:'POST',path:'/api/send',desc:'Send message. Body: {text, channel}'},
   {method:'POST',path:'/api/neighbors/discover',desc:'Zero-hop neighbour discovery (rate-limited, duty-cycle budgeted). Body: {types:[repeater,room,sensor,client], wait_s}'},
   {method:'POST',path:'/api/neighbors/remote',desc:'A repeater neighbour table. Body: {to, password}'},

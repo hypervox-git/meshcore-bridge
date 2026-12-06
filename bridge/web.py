@@ -436,6 +436,17 @@ def api_channels():
                          "psk_type": "unknown", "configured": None, "error": str(e)}])
 
 
+@app.route("/api/node")
+def api_node():
+    # What the node says about itself: firmware and protocol version, channel slots and
+    # their contents, contact counts. Diagnostics for "the bridge is connected but
+    # something isn't arriving".
+    try:
+        return jsonify(mc.node_diag())
+    except Exception as e:
+        return jsonify({"error": str(e)})
+
+
 @app.route("/api/aliases", methods=["GET"])
 def api_aliases_get():
     return jsonify(aliases)

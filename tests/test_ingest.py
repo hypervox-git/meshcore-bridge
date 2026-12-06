@@ -18,23 +18,33 @@ class Ev:
 
 
 class FakeCommands:
-    def __init__(self, channel=None, fail=None):
+    def __init__(self, channel=None, fail=None, device=None, channels=None):
         self._channel, self._fail = channel, fail
+        self._device = device
+        self._channels = channels          # per-slot payloads, for the diagnostics scan
         self.asked = []
 
     async def get_channel(self, idx):
         self.asked.append(idx)
         if self._fail:
             raise RuntimeError(self._fail)
+        if self._channels is not None:
+            return Ev(dict(self._channels[idx], channel_idx=idx), 'channel_info')
         return Ev(dict(self._channel or {}, channel_idx=idx), 'channel_info')
+
+    async def send_device_query(self):
+        return Ev(dict(self._device or {}), 'device_info')
 
 
 class FakeMC:
     """Stands in for a connected node: a contact list and a channel table."""
 
-    def __init__(self, contacts=None, channel=None, fail=None):
+    def __init__(self, contacts=None, channel=None, fail=None, device=None,
+                 channels=None, pending=None, self_info=None):
         self.contacts = contacts or {}
-        self.commands = FakeCommands(channel, fail)
+        self.pending_contacts = pending or {}
+        self.self_info = self_info or {}
+        self.commands = FakeCommands(channel, fail, device, channels)
         self.auto_update_contacts = False
         self.refreshed = 0
         self.subscribed = []
@@ -268,6 +278,69 @@ def test_refresh_channels_survives_a_silent_node(monkeypatch):
     monkeypatch.setattr(io, 'mc', FakeMC(fail='timeout'))
     chans = asyncio.run(io._refresh_channels())
     assert chans[0]['configured'] is None and 'timeout' in chans[0]['error']
+
+
+def test_error_reply_keeps_the_nodes_reason(monkeypatch):
+    """'EventType.ERROR' alone says nothing. The reply carries a code, often with a
+    string for it - that is the part worth reporting."""
+    monkeypatch.setattr(io, 'mc', FakeMC(channel={'error_code': 2,
+                                                  'code_string': 'unsupported command'}))
+    with pytest.raises(RuntimeError, match='unsupported command'):
+        asyncio.run(io._channel_info(0))
+
+
+# ---- node diagnostics --------------------------------------------------------
+
+def test_node_diag_reports_firmware_channels_and_contacts(monkeypatch):
+    fake = FakeMC({OAK['public_key']: OAK},
+                  device={'fw ver': 10, 'max_channels': 3, 'model': 'Heltec V3',
+                          'ver': 'v1.16.0', 'fw_build': '20260601'},
+                  channels=[{'channel_name': 'public', 'channel_secret': PUBLIC_SECRET,
+                             'channel_hash': '8b'},
+                            {'channel_name': '', 'channel_secret': b'\x00' * 16,
+                             'channel_hash': '00'},
+                            {'channel_name': '', 'channel_secret': b'\x00' * 16,
+                             'channel_hash': '00'}],
+                  pending={'abc': {}},
+                  self_info={'name': 'Ironhorse', 'manual_add_contacts': True})
+    monkeypatch.setattr(io, 'mc', fake)
+    d = asyncio.run(io._node_diag())
+
+    assert d['device']['max_channels'] == 3 and d['device']['ver'] == 'v1.16.0'
+    assert fake.commands.asked == [0, 1, 2]          # every slot the firmware reports
+    assert d['channels'][0]['configured'] is True
+    assert [c['configured'] for c in d['channels'][1:]] == [False, False]
+    assert d['contacts'] == 1 and d['pending_contacts'] == 1
+    assert d['self']['manual_add_contacts'] is True  # why adverts become no contacts
+
+
+def test_node_diag_still_asks_channel_0_when_firmware_wont_say(monkeypatch):
+    fake = FakeMC({}, device={'fw ver': 2},          # too old for max_channels
+                  channel={'channel_name': 'public', 'channel_secret': PUBLIC_SECRET,
+                           'channel_hash': '8b'})
+    monkeypatch.setattr(io, 'mc', fake)
+    d = asyncio.run(io._node_diag())
+    assert fake.commands.asked == [0]
+    assert d['channels'][0]['configured'] is True
+
+
+def test_node_diag_records_a_refused_channel_rather_than_failing(monkeypatch):
+    fake = FakeMC({}, device={'fw ver': 10, 'max_channels': 2}, fail='no reply')
+    monkeypatch.setattr(io, 'mc', fake)
+    d = asyncio.run(io._node_diag())
+    assert [set(c) >= {'index', 'error'} for c in d['channels']] == [True, True]
+
+
+def test_api_node_endpoint(monkeypatch):
+    from bridge import web  # noqa: F401 — registers the routes
+    from bridge.extensions import app
+    monkeypatch.setattr(io, 'node_diag', lambda: {'contacts': 0, 'device': {'ver': 'x'}})
+    with app.test_client() as c:
+        assert c.get('/api/node').get_json()['device']['ver'] == 'x'
+
+    monkeypatch.setattr(io, 'node_diag', lambda: (_ for _ in ()).throw(RuntimeError('down')))
+    with app.test_client() as c:
+        assert c.get('/api/node').get_json() == {'error': 'down'}
 
 
 def test_api_channels_reports_the_nodes_table(monkeypatch):
