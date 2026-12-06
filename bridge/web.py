@@ -442,9 +442,10 @@ def api_node():
     # their contents, contact counts. Diagnostics for "the bridge is connected but
     # something isn't arriving".
     try:
-        return jsonify(mc.node_diag())
+        return jsonify(mc.node_diag(int(request.args.get("channels", 2))))
     except Exception as e:
-        return jsonify({"error": str(e)})
+        # str() of a TimeoutError is empty; {"error": ""} tells nobody anything.
+        return jsonify({"error": str(e) or repr(e)})
 
 
 @app.route("/api/aliases", methods=["GET"])

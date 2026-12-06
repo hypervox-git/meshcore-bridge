@@ -50,6 +50,8 @@ RETRY_MIN = 5         # s, first reconnect delay (doubles on repeated failure)
 RETRY_MAX = 60
 MSG_DRAIN_MAX = 50    # messages pulled per drain before yielding, so a backlog or a
                       # node that never says NO_MORE_MSGS cannot spin forever
+DIAG_STEP_S = 8       # per-command bound in /api/node: one unsupported command costs a
+                      # ~20 s timeout, and three of those sank the whole report
 CHANNEL_MAX_TRIES = 3 # a node that refuses get_channel will refuse it every time; stop
                       # asking rather than tying up the link on a 20 s timeout a minute
 HOUSEKEEP_S = 60      # contact re-fetch / channel retry. ensure_contacts() only reaches
@@ -388,7 +390,12 @@ def channel_info(idx=0):
     return _run(_channel_info(idx))
 
 
-async def _node_diag():
+def _err(e):
+    """str() of a TimeoutError is empty, which makes for a report that says nothing."""
+    return str(e) or e.__class__.__name__
+
+
+async def _node_diag(scan_channels=2):
     """Everything the node will say about itself, in one request: firmware and its
     protocol version, how many channel slots it has and what is in them, and how many
     contacts it holds. For working out why something is missing upstream of the UI -
@@ -399,27 +406,30 @@ async def _node_diag():
            'contacts': len(getattr(mc, 'contacts', {}) or {}),
            'pending_contacts': len(getattr(mc, 'pending_contacts', {}) or {}),
            'self': dict(getattr(mc, 'self_info', {}) or {})}
+    # Everything above is held locally and always answers. Everything below talks to
+    # the node, where one unsupported command can cost a 20 s timeout - so each step is
+    # bounded separately and reports its own failure, rather than sinking the report.
     try:
-        ev = await mc.commands.send_device_query()
+        ev = await asyncio.wait_for(mc.commands.send_device_query(), DIAG_STEP_S)
         out['device'] = dict(getattr(ev, 'payload', None) or {})
     except Exception as e:
-        out['device'] = {'error': str(e)}
+        out['device'] = {'error': _err(e)}
     slots = out['device'].get('max_channels')
     try:
         slots = int(slots)
     except (TypeError, ValueError):
         slots = 1                      # firmware too old to say: at least ask for ch 0
     out['channels'] = []
-    for i in range(min(max(slots, 1), 8)):
+    for i in range(min(max(slots, 1), max(scan_channels, 1))):
         try:
-            out['channels'].append(await _channel_info(i))
+            out['channels'].append(await asyncio.wait_for(_channel_info(i), DIAG_STEP_S))
         except Exception as e:
-            out['channels'].append({'index': i, 'error': str(e)})
+            out['channels'].append({'index': i, 'error': _err(e)})
     return out
 
 
-def node_diag():
-    return _run(_node_diag(), timeout=30)
+def node_diag(scan_channels=2):
+    return _run(_node_diag(scan_channels), timeout=DIAG_STEP_S * (scan_channels + 2))
 
 
 async def _refresh_channels():
@@ -502,19 +512,25 @@ async def _drain_messages(_event=None):
         _drain_again = True            # landed mid-drain: go round once more after
         return
     _draining = True
+    got = 0
     try:
         while True:
             _drain_again = False
             for _ in range(MSG_DRAIN_MAX):
                 ev = await mc.commands.get_msg()
-                if getattr(ev, 'type', None) not in (EventType.CONTACT_MSG_RECV,
-                                                     EventType.CHANNEL_MSG_RECV):
+                etype = getattr(ev, 'type', None)
+                if etype not in (EventType.CONTACT_MSG_RECV, EventType.CHANNEL_MSG_RECV):
+                    if got == 0:
+                        print(f"[meshcore] drain: nothing collected ({etype})")
                     break              # NO_MORE_MSGS, an error, or no reply
+                got += 1
             if not _drain_again:
                 break
     except Exception as e:
-        print(f"[meshcore] message drain: {e}")
+        print(f"[meshcore] message drain failed after {got}: {_err(e)}")
     finally:
+        if got:
+            print(f"[meshcore] drain: collected {got} message(s)")
         _draining = False
 
 

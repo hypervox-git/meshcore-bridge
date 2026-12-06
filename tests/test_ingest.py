@@ -431,7 +431,7 @@ def test_node_diag_reports_firmware_channels_and_contacts(monkeypatch):
                   pending={'abc': {}},
                   self_info={'name': 'Ironhorse', 'manual_add_contacts': True})
     monkeypatch.setattr(io, 'mc', fake)
-    d = asyncio.run(io._node_diag())
+    d = asyncio.run(io._node_diag(scan_channels=3))
 
     assert d['device']['max_channels'] == 3 and d['device']['ver'] == 'v1.16.0'
     assert fake.commands.asked == [0, 1, 2]          # every slot the firmware reports
@@ -458,16 +458,51 @@ def test_node_diag_records_a_refused_channel_rather_than_failing(monkeypatch):
     assert [set(c) >= {'index', 'error'} for c in d['channels']] == [True, True]
 
 
+def test_node_diag_scan_is_capped_by_default(monkeypatch):
+    """Each channel read can cost a long timeout on a node that refuses the command, so
+    the default report asks for a couple of slots, not every one the firmware claims."""
+    fake = FakeMC({}, device={'max_channels': 8},
+                  channels=[{'channel_name': '', 'channel_secret': b'\x00' * 16}] * 8)
+    monkeypatch.setattr(io, 'mc', fake)
+    asyncio.run(io._node_diag())
+    assert fake.commands.asked == [0, 1]
+
+
+def test_node_diag_local_facts_survive_a_silent_node(monkeypatch):
+    """A node that answers nothing still leaves the locally-held facts worth having -
+    library version, contact counts, and self_info."""
+    class Mute(FakeCommands):
+        async def send_device_query(self):
+            await asyncio.sleep(10)
+
+    fake = FakeMC({}, pending={'a': {}, 'b': {}},
+                  self_info={'name': 'Ironhorse', 'manual_add_contacts': True})
+    fake.commands = Mute(fail='no reply')
+    monkeypatch.setattr(io, 'mc', fake)
+    monkeypatch.setattr(io, 'DIAG_STEP_S', 0.01)
+    d = asyncio.run(io._node_diag())
+
+    assert d['lib'] == io.MESHCORE_LIB
+    assert d['pending_contacts'] == 2
+    assert d['self']['manual_add_contacts'] is True
+    assert d['device']['error'] == 'TimeoutError'    # named, not an empty string
+
+
 def test_api_node_endpoint(monkeypatch):
     from bridge import web  # noqa: F401 — registers the routes
     from bridge.extensions import app
-    monkeypatch.setattr(io, 'node_diag', lambda: {'contacts': 0, 'device': {'ver': 'x'}})
+    monkeypatch.setattr(io, 'node_diag', lambda n=2: {'contacts': 0, 'scan': n,
+                                                      'device': {'ver': 'x'}})
     with app.test_client() as c:
         assert c.get('/api/node').get_json()['device']['ver'] == 'x'
+        assert c.get('/api/node?channels=5').get_json()['scan'] == 5
 
-    monkeypatch.setattr(io, 'node_diag', lambda: (_ for _ in ()).throw(RuntimeError('down')))
+    def boom(n=2):
+        raise TimeoutError()                          # str() of this is empty
+
+    monkeypatch.setattr(io, 'node_diag', boom)
     with app.test_client() as c:
-        assert c.get('/api/node').get_json() == {'error': 'down'}
+        assert c.get('/api/node').get_json() == {'error': 'TimeoutError()'}
 
 
 def test_api_channels_reports_the_nodes_table(monkeypatch):
