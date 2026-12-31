@@ -56,6 +56,7 @@ from bridge.extensions import socketio
 from bridge import mqtt_bridge
 from bridge.util import health_score
 from bridge.history import record_position_history
+from bridge import telbeacon, track
 
 _loop = None          # the asyncio loop (own thread)
 mc = None             # MeshCore instance
@@ -82,6 +83,7 @@ _channel_tries = 0    # get_channel attempts on this connection
 _flush_handle = None  # pending coalesced node_db save
 _draining = False     # a message drain is in flight
 _drain_again = False  # ... and another MESSAGES_WAITING landed while it ran
+_beacon_ts = {}       # node id -> time of the newest '#TEL:' beacon handled
 
 try:
     from importlib.metadata import version as _pkg_version
@@ -147,7 +149,7 @@ def _set_connected(ok, reason=None):
 
 
 def _publish_node(nid, name=None, snr=None, battery=None, lat=None, lon=None, hw=None,
-                  save=True):
+                  save=True, advert=None):
     if not nid or nid == '?':          # no identifiable sender: nothing to file it under
         return
     entry = {}
@@ -162,6 +164,12 @@ def _publish_node(nid, name=None, snr=None, battery=None, lat=None, lon=None, hw
         entry['lon'] = lon
     if hw is not None:
         entry['hw'] = hw
+    try:                               # when it last advertised, by its own clock (capped at
+        advert = min(int(advert or 0), int(time.time()))     # now). Unlike lastSeen, which a
+    except (TypeError, ValueError):    # contact-list refresh stamps on every contact it holds.
+        advert = 0
+    if advert > node_db.get(nid, {}).get('advert', 0):
+        entry['advert'] = advert
     # Always write, even with nothing to add: being heard from is itself the news, and
     # update_node_db stamps lastSeen. Skipping an empty entry (what this did until
     # Dec 2026) meant a node whose details we don't know yet was never recorded at all.
@@ -231,6 +239,40 @@ def _split_sender(text):
     return None, text
 
 
+def _node_named(name):
+    """Node id for an advertised name, or None. A re-keyed node leaves its old identity
+    in node_db under the same name, so take the one that advertised most recently.
+    lastSeen only stands in for a node with no advert time on file: see _publish_node."""
+    ids = [nid for nid, n in node_db.items() if n.get('name') == name]
+    return max(ids, default=None,
+               key=lambda nid: node_db[nid].get('advert') or node_db[nid].get('lastSeen', 0))
+
+
+def _on_beacon(sender, channel, text, ts):
+    """File a '#TEL:' channel message as a position of the node that sent it.
+
+    Not on channel 0: a channel message is identified only by the name in its text, and
+    anyone can post under any name on the public channel."""
+    loc = telbeacon.decode(text) if sender and channel != 0 else None
+    nid = _node_named(sender) if loc else None
+    if not nid:
+        return
+    ts = min(ts, int(time.time()))              # a sender clock running fast
+    if ts <= _beacon_ts.get(nid, 0):            # repeat, or older than what we have
+        return
+    _beacon_ts[nid] = ts
+    lat, lon = loc
+    record_position_history(nid, lat, lon, ts)
+    mqtt_bridge.publish_position(nid, lat, lon, tracker_state="None")
+    _emit_packet({'from': nid, 'fromId': nid, 'rxTime': ts,
+                  'decoded': {'portnum': 'POSITION_APP',
+                              'position': {'latitudeI': int(lat * 1e7),
+                                           'longitudeI': int(lon * 1e7)}}})
+    _publish_node(nid, lat=lat, lon=lon)
+    node_db[nid]['beacon'] = True               # track.publish_all() republishes these
+    track.publish(nid)
+
+
 def _on_chan(event):
     p = event.payload or {}
     ch = int(_g(p, 'channel', 'channel_idx', 'chan', default=0))
@@ -246,6 +288,10 @@ def _on_chan(event):
     _emit_packet({'from': nid, 'fromId': nid, 'channel': ch, 'rxTime': ts,
                   'rxSnr': snr, 'rxRssi': rssi,
                   'decoded': {'portnum': 'TEXT_MESSAGE_APP', 'text': body}})
+    try:
+        _on_beacon(sender, ch, body, ts)
+    except Exception as e:
+        print(f'[beacon] {e}')
 
 
 def _on_advert(event):
@@ -272,7 +318,7 @@ def _on_advert(event):
                       'decoded': {'portnum': 'POSITION_APP',
                                   'position': {'latitudeI': int(lat * 1e7),
                                                'longitudeI': int(lon * 1e7)}}})
-    _publish_node(nid, name=name, snr=snr, lat=lat, lon=lon, hw=hw)
+    _publish_node(nid, name=name, snr=snr, lat=lat, lon=lon, hw=hw, advert=time.time())
     try:                                  # persistent neighbour table: only nodes already near us
         from bridge import nbtable
         if key:
@@ -306,7 +352,8 @@ def _on_contact(event):
     loc = _loc(p)
     _publish_node(nid, name=_g(p, 'adv_name', 'name'),
                   hw=_g(p, 'type', 'contact_type'),
-                  lat=loc[0] if loc else None, lon=loc[1] if loc else None)
+                  lat=loc[0] if loc else None, lon=loc[1] if loc else None,
+                  advert=_g(p, 'last_advert'))
 
 
 def _on_disconnect(event):
@@ -340,7 +387,7 @@ def _ingest_contacts(items=None):
             _publish_node(nid, name=_g(c, 'adv_name', 'name'),
                           hw=_g(c, 'type', 'contact_type'),
                           lat=loc[0] if loc else None, lon=loc[1] if loc else None,
-                          save=False)
+                          save=False, advert=_g(c, 'last_advert'))
         state.save_node_db()
     except Exception as e:
         print(f"[meshcore] contact ingest error: {e}")
@@ -362,7 +409,7 @@ def _on_next_contact(event):
     _publish_node(nid, name=_g(p, 'adv_name', 'name'),
                   hw=_g(p, 'type', 'contact_type'),
                   lat=loc[0] if loc else None, lon=loc[1] if loc else None,
-                  save=False)
+                  save=False, advert=_g(p, 'last_advert'))
     _schedule_nodedb_save()
 
 
