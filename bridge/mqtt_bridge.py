@@ -23,6 +23,11 @@ def on_mqtt_connect(client, userdata, flags, reason_code, properties):
         mqttc.subscribe(f"{MQTT_TOPIC}/send")
         for nid, ndata in node_db.items():
             publish_ha_discovery(nid, ndata.get('name'))
+        try:                                   # tracks of nodes that send position beacons
+            from bridge import track
+            track.publish_all()
+        except Exception as e:
+            print(f"Track publish: {e}")
         try:                                   # MQTT monitor page: restore its subscription
             from bridge import mqtt_monitor
             mqtt_monitor.on_connect()
@@ -103,7 +108,9 @@ def publish_ha_state(node_id, key, value):
     st['count'] += 1
 
 
-def publish_position(node_id, lat, lon):
+def publish_position(node_id, lat, lon, tracker_state="home"):
+    # tracker_state "None" is Home Assistant's default payload_reset: it then works out
+    # home / away / zone from the coordinates. Use it for nodes that move.
     # Per-device location -> MQTT states (shows in the per-device view) + HA tracker attributes.
     if not state.mqtt_connected:
         return
@@ -113,7 +120,7 @@ def publish_position(node_id, lat, lon):
         safe = node_id.replace('!', '').replace(':', '_')
         attrs = json.dumps({"latitude": lat, "longitude": lon, "gps_accuracy": 0})
         mqttc.publish(f"{MQTT_TOPIC}/nodes/{safe}/attributes", attrs, retain=True)
-        mqttc.publish(f"{MQTT_TOPIC}/nodes/{safe}/tracker_state", "home", retain=True)
+        mqttc.publish(f"{MQTT_TOPIC}/nodes/{safe}/tracker_state", tracker_state, retain=True)
 
 
 def publish_packet(clean):
